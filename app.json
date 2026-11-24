@@ -38,7 +38,9 @@
           "color": "#2D5A3C",
           "sounds": []
         }
-      ]
+      ],
+      "expo-asset",
+      "expo-font"
     ],
     "extra": {
       "eas": {
