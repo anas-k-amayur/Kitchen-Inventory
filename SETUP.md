@@ -110,6 +110,49 @@ npm start
 
 ---
 
+## Building the Android APK
+
+The project is fully preconfigured for standalone `.apk` builds:
+
+### Option 1: EAS Cloud Build (Recommended — No Android Studio or Java required)
+
+EAS Build compiles the `.apk` on Expo's cloud servers and gives you a direct download link / QR code to install on any Android device:
+
+1. Log in to your free Expo account:
+   ```bash
+   npx eas-cli login
+   ```
+2. Run the APK build command:
+   ```bash
+   npx eas-cli build -p android --profile preview
+   ```
+3. Once completed (usually 5–10 minutes), EAS provides a URL to download your standalone `app-preview.apk`.
+
+*(Configuration is already set in `eas.json` with `"buildType": "apk"`)*
+
+---
+
+### Option 2: Local Gradle Build (Requires Java JDK 17 & Android SDK)
+
+The native Android project has been generated in `android/`:
+
+1. Ensure **Java JDK 17** and **Android SDK** are installed and environment variables are set:
+   - `JAVA_HOME=C:\Program Files\Eclipse Adoptium\jdk-17...`
+   - `ANDROID_HOME=C:\Users\<username>\AppData\Local\Android\Sdk`
+2. Build the Debug or Release APK:
+   ```bash
+   cd android
+   ./gradlew assembleDebug
+   ```
+   Or for Release:
+   ```bash
+   ./gradlew assembleRelease
+   ```
+3. Your compiled `.apk` will be generated at:
+   `android/app/build/outputs/apk/debug/app-debug.apk` (or `app-release.apk`).
+
+---
+
 ## Running Unit Tests & Type-Checking
 
 Run all unit tests (URL parser, row mapper, stock status calculations, and smart steppers):
