@@ -39,6 +39,11 @@
           "sounds": []
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "1beb2b6d-7bf7-4374-9550-25c4f3d94196"
+      }
+    }
   }
 }
