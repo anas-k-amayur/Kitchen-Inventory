@@ -26,6 +26,7 @@ interface InventoryScreenProps {
   onRefresh: () => void;
   onUpdateStock: (category: string, rowIndex: number, newStock: number, itemName: string, unit: string, minLimit: number, maxLimit: number) => Promise<void>;
   onEditItem: (item: InventoryItem) => void;
+  onDeleteItem: (category: string, rowIndex: number, itemName: string) => Promise<void>;
   onAddItem: (category: string) => void;
 }
 
@@ -38,6 +39,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   onRefresh,
   onUpdateStock,
   onEditItem,
+  onDeleteItem,
   onAddItem,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -195,6 +197,20 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             onDecrement={() => handleStepStock(item, 'decrement')}
             onTapNumber={() => setQuickEditItem(item)}
             onEdit={() => onEditItem(item)}
+            onDelete={() => {
+              Alert.alert(
+                'Delete Item',
+                `Are you sure you want to delete "${item.name}" from ${item.category}? This will clear it from Google Sheet while keeping all formula columns intact.`,
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  {
+                    text: 'Delete',
+                    style: 'destructive',
+                    onPress: () => onDeleteItem(item.category, item.rowIndex, item.name),
+                  },
+                ]
+              );
+            }}
           />
         ))}
 

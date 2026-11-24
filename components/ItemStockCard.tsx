@@ -13,6 +13,7 @@ interface ItemStockCardProps {
   onDecrement: () => void;
   onTapNumber: () => void;
   onEdit: () => void;
+  onDelete?: () => void;
   disabled?: boolean;
 }
 
@@ -22,6 +23,7 @@ export const ItemStockCard: React.FC<ItemStockCardProps> = ({
   onDecrement,
   onTapNumber,
   onEdit,
+  onDelete,
   disabled = false,
 }) => {
   const stepSize = getStepSizeForUnit(item.unit);
@@ -46,6 +48,15 @@ export const ItemStockCard: React.FC<ItemStockCardProps> = ({
           >
             <Ionicons name="create-outline" size={18} color={Colors.textSecondary} />
           </TouchableOpacity>
+          {onDelete && (
+            <TouchableOpacity
+              style={styles.deleteButton}
+              onPress={onDelete}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Ionicons name="trash-outline" size={17} color={Colors.dangerText} />
+            </TouchableOpacity>
+          )}
         </View>
       </View>
 
@@ -138,6 +149,11 @@ const styles = StyleSheet.create({
   },
   editButton: {
     padding: 4,
+  },
+  deleteButton: {
+    padding: 4,
+    backgroundColor: '#FDECEC',
+    borderRadius: BorderRadius.sm,
   },
   stepperContainer: {
     marginTop: Spacing.xs,

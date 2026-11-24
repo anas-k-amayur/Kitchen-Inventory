@@ -43,7 +43,21 @@ export const AuthService = {
         path: 'oauthredirect',
       });
 
-      const clientId = OAUTH_CONFIG.webClientId || 'YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com';
+      const settings = await StorageService.getUserSettings();
+      const configuredClientId =
+        settings.customGoogleClientId?.trim() ||
+        OAUTH_CONFIG.webClientId ||
+        OAUTH_CONFIG.androidClientId;
+
+      if (!configuredClientId || configuredClientId.includes('YOUR_GOOGLE_CLIENT_ID')) {
+        return {
+          success: false,
+          error:
+            'Google OAuth Web Client ID is required. Please enter your Google Client ID in the app setup, or use the 1-minute Google Apps Script Webhook (no Google Cloud setup needed).',
+        };
+      }
+
+      const clientId = configuredClientId;
 
       // Build OAuth Request
       const discovery = {

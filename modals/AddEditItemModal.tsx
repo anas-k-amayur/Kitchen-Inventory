@@ -28,6 +28,7 @@ interface AddEditItemModalProps {
     minLimit: number;
     currentStock: number;
   }) => Promise<void>;
+  onDelete?: (item: InventoryItem) => Promise<void>;
 }
 
 export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
@@ -36,6 +37,7 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
   category,
   onClose,
   onSave,
+  onDelete,
 }) => {
   const [name, setName] = useState('');
   const [unit, setUnit] = useState(DEFAULT_UNIT);
@@ -124,6 +126,32 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleDelete = () => {
+    if (!item || !onDelete) return;
+    Alert.alert(
+      'Delete Item',
+      `Are you sure you want to delete "${item.name}" from Google Sheet? This will clear rows A:E while preserving all formula columns.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setIsSubmitting(true);
+            try {
+              await onDelete(item);
+              onClose();
+            } catch (e: any) {
+              Alert.alert('Delete Error', e?.message || 'Failed to delete item from Google Sheet.');
+            } finally {
+              setIsSubmitting(false);
+            }
+          },
+        },
+      ]
+    );
   };
 
   return (
@@ -274,6 +302,17 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
             </View>
           </ScrollView>
 
+          {/* Delete Button (Only when editing existing item) */}
+          {item && onDelete && (
+            <TouchableOpacity
+              style={styles.deleteButton}
+              onPress={handleDelete}
+              disabled={isSubmitting}
+            >
+              <Text style={styles.deleteButtonText}>Delete Item from Sheet</Text>
+            </TouchableOpacity>
+          )}
+
           {/* Action Footer */}
           <View style={styles.footer}>
             <TouchableOpacity
@@ -405,6 +444,20 @@ const styles = StyleSheet.create({
   },
   unitPillTextSelected: {
     color: Colors.textLight,
+    fontWeight: Typography.fontWeights.bold,
+  },
+  deleteButton: {
+    paddingVertical: 10,
+    backgroundColor: '#FDECEC',
+    borderRadius: BorderRadius.md,
+    alignItems: 'center',
+    marginBottom: Spacing.sm,
+    borderWidth: 1,
+    borderColor: '#F5C6CB',
+  },
+  deleteButtonText: {
+    color: Colors.dangerText,
+    fontSize: Typography.fontSizes.sm,
     fontWeight: Typography.fontWeights.bold,
   },
   footer: {

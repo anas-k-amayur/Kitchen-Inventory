@@ -109,6 +109,8 @@ export const StorageService = {
       activeSheetId: null,
       sheets: [],
       isDemoMode: false,
+      customGoogleClientId: '',
+      defaultScriptUrl: '',
     };
     try {
       const data = await AsyncStorage.getItem(KEYS.USER_SETTINGS);

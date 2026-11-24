@@ -55,6 +55,7 @@ export interface ConnectedSheet {
   label: string; // e.g. "Home Kitchen", "Vacation Home"
   lastSynced: string;
   isEditor: boolean;
+  scriptUrl?: string; // Optional Google Apps Script Web App bridge URL for live sync
 }
 
 export interface UserSettings {
@@ -65,6 +66,8 @@ export interface UserSettings {
   activeSheetId: string | null;
   sheets: ConnectedSheet[];
   isDemoMode: boolean;
+  customGoogleClientId?: string; // User-provided Google Cloud OAuth Client ID
+  defaultScriptUrl?: string; // Default Google Apps Script URL
 }
 
 export interface UserAccount {

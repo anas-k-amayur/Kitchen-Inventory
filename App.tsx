@@ -144,8 +144,10 @@ export default function App() {
   const loadSheetData = async (sheetId: string) => {
     setIsRefreshing(true);
     try {
+      const currentSheet = savedSheets.find(s => s.id === sheetId) || activeSheet;
+      const scriptUrl = currentSheet?.scriptUrl;
       const { kpis: newKpis, categories: newCats, lowStock: newLow } =
-        await sheetsService.fetchDashboardData(sheetId);
+        await sheetsService.fetchDashboardData(sheetId, scriptUrl);
 
       setKpis(newKpis);
       setCategories(newCats);
@@ -157,7 +159,7 @@ export default function App() {
 
       // Fetch items for the active category
       const activeCat = selectedCategory || (newCats[0] ? newCats[0].category : 'Spices');
-      const catItems = await sheetsService.fetchCategoryItems(sheetId, activeCat);
+      const catItems = await sheetsService.fetchCategoryItems(sheetId, activeCat, scriptUrl);
       setItemsByCategory(prev => ({ ...prev, [activeCat]: catItems }));
 
       const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -186,7 +188,7 @@ export default function App() {
     if (activeSheet && !userSettings.isDemoMode) {
       if (!itemsByCategory[catName] || itemsByCategory[catName].length === 0) {
         try {
-          const items = await sheetsService.fetchCategoryItems(activeSheet.id, catName);
+          const items = await sheetsService.fetchCategoryItems(activeSheet.id, catName, activeSheet.scriptUrl);
           setItemsByCategory(prev => ({ ...prev, [catName]: items }));
         } catch (e) {
           console.warn('Failed to load items for category:', e);
@@ -230,13 +232,46 @@ export default function App() {
     // 2. Perform write to Col E in Google Sheets
     if (activeSheet && !userSettings.isDemoMode) {
       try {
-        await sheetsService.updateCurrentStock(activeSheet.id, category, rowIndex, newStock);
+        await sheetsService.updateCurrentStock(
+          activeSheet.id,
+          category,
+          rowIndex,
+          newStock,
+          activeSheet.scriptUrl
+        );
       } catch (err: any) {
         Alert.alert('Sheet Sync Notice', 'Stock updated locally. Change queued to sync once connected.');
       }
     }
 
     // Refresh KPIs and summary locally
+    recalculateLocalSummary();
+  };
+
+  // Delete item from active category (clears Cols A:E in Google Sheet, keeps formulas safe!)
+  const handleDeleteItem = async (category: string, rowIndex: number, itemName: string) => {
+    if (!activeSheet) return;
+
+    // 1. Optimistic local update
+    setItemsByCategory(prev => {
+      const list = prev[category] || [];
+      const updated = list.filter(it => it.rowIndex !== rowIndex);
+      return { ...prev, [category]: updated };
+    });
+
+    // 2. Perform clear in Google Sheets
+    if (activeSheet && !userSettings.isDemoMode) {
+      try {
+        await sheetsService.deleteItem(activeSheet.id, category, rowIndex, activeSheet.scriptUrl);
+        Alert.alert('Item Deleted', `"${itemName}" was removed from Google Sheet. All formulas preserved.`);
+      } catch (err: any) {
+        Alert.alert('Sheet Sync Notice', `Item removed locally, but could not sync: ${err?.message || 'Check connection'}`);
+      }
+    } else {
+      Alert.alert('Item Deleted', `"${itemName}" was removed.`);
+    }
+
+    // 3. Recalculate summary & update snapshot
     recalculateLocalSummary();
   };
 
@@ -310,7 +345,13 @@ export default function App() {
 
     if (editingItem) {
       // Update item
-      await sheetsService.updateItem(activeSheet.id, selectedCategory, editingItem.rowIndex, data);
+      await sheetsService.updateItem(
+        activeSheet.id,
+        selectedCategory,
+        editingItem.rowIndex,
+        data,
+        activeSheet.scriptUrl
+      );
       setItemsByCategory(prev => {
         const list = prev[selectedCategory] || [];
         const updated = list.map(it => (it.rowIndex === editingItem.rowIndex ? { ...it, ...data } : it));
@@ -319,7 +360,12 @@ export default function App() {
       setEditingItem(null);
     } else {
       // Add new item
-      const res = await sheetsService.addItem(activeSheet.id, selectedCategory, data);
+      const res = await sheetsService.addItem(
+        activeSheet.id,
+        selectedCategory,
+        data,
+        activeSheet.scriptUrl
+      );
       const newItem: InventoryItem = {
         id: `${selectedCategory}_${res.rowIndex}`,
         category: selectedCategory,
@@ -346,7 +392,7 @@ export default function App() {
   // Add New Category (duplicates Category Template)
   const handleAddCategory = async (catName: string) => {
     if (!activeSheet) return;
-    const res = await sheetsService.addCategory(activeSheet.id, catName);
+    const res = await sheetsService.addCategory(activeSheet.id, catName, activeSheet.scriptUrl);
 
     const newSummary: CategorySummary = {
       category: catName,
@@ -468,6 +514,7 @@ export default function App() {
                 setEditingItem(item);
                 setAddItemModalVisible(true);
               }}
+              onDeleteItem={handleDeleteItem}
               onAddItem={cat => {
                 setSelectedCategory(cat);
                 setEditingItem(null);
@@ -583,6 +630,9 @@ export default function App() {
             setEditingItem(null);
           }}
           onSave={handleSaveItem}
+          onDelete={async it => {
+            await handleDeleteItem(it.category, it.rowIndex, it.name);
+          }}
         />
 
         {/* Add Category Modal */}
