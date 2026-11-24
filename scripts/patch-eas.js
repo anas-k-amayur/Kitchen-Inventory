@@ -1,13 +1,6 @@
 const fs = require('fs');
 const path = require('path');
 
-// 1. Patch local node_modules if present
-const localFiles = [
-  'node_modules/eas-cli/build/build/android/prepareJob.js',
-  'node_modules/eas-cli/build/build/ios/prepareJob.js',
-  'node_modules/eas-cli/build/vcs/clients/git.js',
-];
-
 function patchFile(filePath) {
   if (fs.existsSync(filePath)) {
     let content = fs.readFileSync(filePath, 'utf8');
@@ -17,22 +10,29 @@ function patchFile(filePath) {
     if (content.includes(target)) {
       content = content.replace(target, replacement);
       fs.writeFileSync(filePath, content, 'utf8');
-      console.log('Patched:', filePath);
+      console.log('Successfully patched:', filePath);
+    } else if (content.includes("projectRootDirectory = '.'")) {
+      console.log('Already patched:', filePath);
     }
   }
 }
 
+// 1. Local
+const localFiles = [
+  'node_modules/eas-cli/build/build/android/prepareJob.js',
+  'node_modules/eas-cli/build/build/ios/prepareJob.js',
+];
 localFiles.forEach(f => patchFile(path.resolve(__dirname, '..', f)));
 
-// 2. Also patch npx cache on Windows so npx eas-cli build always uses the fix
-if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
-  const npxDir = path.join(process.env.LOCALAPPDATA, 'npm-cache', '_npx');
-  if (fs.existsSync(npxDir)) {
-    try {
-      fs.readdirSync(npxDir).forEach(d => {
-        patchFile(path.join(npxDir, d, 'node_modules', 'eas-cli', 'build', 'build', 'android', 'prepareJob.js'));
-        patchFile(path.join(npxDir, d, 'node_modules', 'eas-cli', 'build', 'build', 'ios', 'prepareJob.js'));
-      });
-    } catch {}
+// 2. npm cache / _npx
+const npxDir = path.join('C:', 'Users', 'Anask', 'AppData', 'Local', 'npm-cache', '_npx');
+if (fs.existsSync(npxDir)) {
+  try {
+    fs.readdirSync(npxDir).forEach(d => {
+      patchFile(path.join(npxDir, d, 'node_modules', 'eas-cli', 'build', 'build', 'android', 'prepareJob.js'));
+      patchFile(path.join(npxDir, d, 'node_modules', 'eas-cli', 'build', 'build', 'ios', 'prepareJob.js'));
+    });
+  } catch (e) {
+    console.error(e);
   }
 }
