@@ -26,6 +26,7 @@ interface SettingsScreenProps {
   activeSheet: ConnectedSheet | null;
   savedSheets: ConnectedSheet[];
   onUpdateSettings: (newSettings: Partial<UserSettings>) => void;
+  onSheetUpdated?: (updatedSheet: ConnectedSheet) => Promise<void>;
   onSwitchSheet: (sheetId: string) => void;
   onAddNewSheet: () => void;
   onSignOut: () => void;
@@ -37,6 +38,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   activeSheet,
   savedSheets,
   onUpdateSettings,
+  onSheetUpdated,
   onSwitchSheet,
   onAddNewSheet,
   onSignOut,
@@ -64,8 +66,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       customGoogleClientId: trimmedClientId,
     });
     if (activeSheet) {
-      const updatedSheet: ConnectedSheet = { ...activeSheet, scriptUrl: trimmedScript };
+      const updatedSheet: ConnectedSheet = { ...activeSheet, scriptUrl: trimmedScript || undefined };
       await StorageService.saveSheet(updatedSheet);
+      if (onSheetUpdated) {
+        await onSheetUpdated(updatedSheet);
+      }
     }
     Alert.alert('Saved', 'Live sync configuration updated!');
   };

@@ -1,5 +1,4 @@
 import {
-  CategoryCapacity,
   CategorySummary,
   DashboardKPIs,
   InventoryItem,
@@ -17,12 +16,6 @@ import {
 } from '../utils/rowMapper';
 import { extractSpreadsheetId } from '../utils/sheetUrlParser';
 import { StorageService } from './storage';
-import {
-  INITIAL_MOCK_CATEGORIES,
-  INITIAL_MOCK_ITEMS,
-  INITIAL_MOCK_KPIS,
-  INITIAL_MOCK_LOW_STOCK,
-} from '../constants/mockData';
 
 const GOOGLE_SHEETS_BASE_URL = 'https://sheets.googleapis.com/v4/spreadsheets';
 
@@ -86,6 +79,29 @@ function doGet(e) {
       return ContentService.createTextOutput(JSON.stringify({
         status: 'ok',
         values: values
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action === 'getAllData') {
+      var dash = ss.getSheetByName('Dashboard');
+      if (!dash) throw new Error('Dashboard sheet not found');
+      var kpis = dash.getRange('B20:E20').getValues()[0] || [];
+      var cats = dash.getRange('A10:H19').getValues() || [];
+      var lowStock = dash.getRange('A45:H56').getValues() || [];
+      var itemsByCategory = {};
+      for (var c = 0; c < cats.length; c++) {
+        var catName = cats[c][0] ? cats[c][0].toString().trim() : '';
+        if (catName && catName.toLowerCase().indexOf('total') !== 0) {
+          var catSheet = ss.getSheetByName(catName);
+          itemsByCategory[catName] = catSheet ? catSheet.getRange('A7:I18').getValues() : [];
+        }
+      }
+      return ContentService.createTextOutput(JSON.stringify({
+        status: 'ok',
+        kpis: kpis,
+        categories: cats,
+        lowStock: lowStock,
+        itemsByCategory: itemsByCategory
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -190,9 +206,26 @@ export function isGoogleAppsScriptUrl(url: string): boolean {
   return /script\.google\.com\/macros\/s\/[a-zA-Z0-9-_]+/i.test(url);
 }
 
+function buildAppsScriptGetUrl(baseUrl: string, params: Record<string, string>): string {
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  const query = Object.entries({ ...params, _t: String(Date.now()) })
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join('&');
+  return `${baseUrl}${sep}${query}`;
+}
+
+export interface FullSheetDownloadResult {
+  kpis: DashboardKPIs;
+  categories: CategorySummary[];
+  lowStock: LowStockItem[];
+  itemsByCategory: Record<string, InventoryItem[]>;
+}
+
 export class GoogleSheetsService {
   private accessToken: string | null = null;
   private onTokenRefreshNeeded?: () => Promise<string | null>;
+  // Remembers older Apps Script deployments that don't have getAllData yet
+  private legacyScriptUrls = new Set<string>();
 
   constructor(
     accessToken: string | null = null,
@@ -216,8 +249,10 @@ export class GoogleSheetsService {
       headers.set('Authorization', `Bearer ${this.accessToken}`);
     }
     headers.set('Content-Type', 'application/json');
+    headers.set('Cache-Control', 'no-cache');
+    headers.set('Pragma', 'no-cache');
 
-    let response = await fetch(url, { ...options, headers });
+    let response = await fetch(url, { ...options, headers, cache: 'no-store' });
 
     // Handle expired token with auto-refresh retry
     if (response.status === 401 && this.onTokenRefreshNeeded) {
@@ -225,11 +260,48 @@ export class GoogleSheetsService {
       if (newToken) {
         this.accessToken = newToken;
         headers.set('Authorization', `Bearer ${newToken}`);
-        response = await fetch(url, { ...options, headers });
+        response = await fetch(url, { ...options, headers, cache: 'no-store' });
       }
     }
 
     return response;
+  }
+
+  private async fetchAppsScriptGet(scriptUrl: string, params: Record<string, string>): Promise<any> {
+    const url = buildAppsScriptGetUrl(scriptUrl, params);
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: {
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
+      },
+      redirect: 'follow',
+    });
+    if (!res.ok) {
+      throw new Error(`Apps Script returned status ${res.status}.`);
+    }
+    return res.json();
+  }
+
+  private async postToAppsScript(scriptUrl: string, payload: Record<string, unknown>): Promise<any> {
+    const res = await fetch(scriptUrl, {
+      method: 'POST',
+      cache: 'no-store',
+      redirect: 'follow',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      throw new Error(`Apps Script request failed (${res.status}).`);
+    }
+    const data = await res.json();
+    if (data.status === 'error' || data.success === false) {
+      throw new Error(data.message || 'Apps Script returned an error.');
+    }
+    return data;
   }
 
   /**
@@ -243,15 +315,7 @@ export class GoogleSheetsService {
     const effectiveScriptUrl = isGoogleAppsScriptUrl(input) ? input : scriptUrl;
     if (effectiveScriptUrl) {
       try {
-        const pingUrl = `${effectiveScriptUrl}${effectiveScriptUrl.includes('?') ? '&' : '?'}action=ping`;
-        const res = await fetch(pingUrl);
-        if (!res.ok) {
-          return {
-            valid: false,
-            errorMessage: `Google Apps Script returned status ${res.status}. Please check deployment permissions.`,
-          };
-        }
-        const data = await res.json();
+        const data = await this.fetchAppsScriptGet(effectiveScriptUrl, { action: 'ping' });
         if (data.status === 'ok') {
           return {
             valid: true,
@@ -355,6 +419,148 @@ export class GoogleSheetsService {
   }
 
   /**
+   * Downloads the ENTIRE live spreadsheet (Dashboard KPIs, Categories, Low Stock, and all Category tabs)
+   * without falling back to stale snapshots. Throws if network/API fails so callers know live data wasn't reached.
+   */
+  async fetchFullSheetData(
+    spreadsheetId: string,
+    scriptUrl?: string,
+    knownCategoryNames?: string[]
+  ): Promise<FullSheetDownloadResult> {
+    // 1. Google Apps Script Web App
+    if (scriptUrl) {
+      if (!this.legacyScriptUrls.has(scriptUrl)) {
+        const allData = await this.fetchAppsScriptGet(scriptUrl, { action: 'getAllData' });
+        if (allData.status === 'ok') {
+          const kpis = parseDashboardKPIs(allData.kpis || []);
+          const categories = parseDashboardCategories(allData.categories || []);
+          const lowStock = parseLowStockList(allData.lowStock || []);
+          const itemsByCategory: Record<string, InventoryItem[]> = {};
+          const rawMap = allData.itemsByCategory || {};
+
+          for (const cat of categories) {
+            itemsByCategory[cat.category] = parseCategoryRows(
+              cat.category,
+              rawMap[cat.category] || []
+            );
+          }
+
+          return { kpis, categories, lowStock, itemsByCategory };
+        }
+        if (typeof allData.message === 'string' && allData.message.includes('Unknown action')) {
+          // Deployed script uses the legacy endpoints (getDashboard + getItems)
+          this.legacyScriptUrls.add(scriptUrl);
+        } else {
+          throw new Error(allData.message || 'Failed to download spreadsheet via Apps Script.');
+        }
+      }
+
+      // Legacy Apps Script path: fetch Dashboard then fetch all categories in parallel
+      const dashData = await this.fetchAppsScriptGet(scriptUrl, { action: 'getDashboard' });
+      if (dashData.status !== 'ok') {
+        throw new Error(dashData.message || 'Failed to load Dashboard from Apps Script.');
+      }
+
+      const kpis = parseDashboardKPIs(dashData.kpis || []);
+      const categories = parseDashboardCategories(dashData.categories || []);
+      const lowStock = parseLowStockList(dashData.lowStock || []);
+
+      const entries = await Promise.all(
+        categories.map(async cat => {
+          const catRes = await this.fetchAppsScriptGet(scriptUrl, {
+            action: 'getItems',
+            category: cat.category,
+          });
+          if (catRes.status !== 'ok') {
+            throw new Error(catRes.message || `Failed to load items for ${cat.category}`);
+          }
+          return [cat.category, parseCategoryRows(cat.category, catRes.values || [])] as const;
+        })
+      );
+
+      const itemsByCategory: Record<string, InventoryItem[]> = {};
+      for (const [catName, items] of entries) {
+        itemsByCategory[catName] = items;
+      }
+
+      return { kpis, categories, lowStock, itemsByCategory };
+    }
+
+    // 2. Google Sheets API v4 (single or dual batchGet)
+    if (this.accessToken) {
+      const baseRanges = [
+        'Dashboard!B20:E20', // 0: KPIs
+        'Dashboard!A10:H19', // 1: Categories
+        'Dashboard!A45:H56', // 2: Low Stock
+      ];
+      const preRequestedCats = (knownCategoryNames || []).filter(Boolean);
+      const allRanges = [
+        ...baseRanges,
+        ...preRequestedCats.map(c => `${c}!A7:I18`),
+      ];
+
+      const url = `${GOOGLE_SHEETS_BASE_URL}/${spreadsheetId}/values:batchGet?${allRanges
+        .map(r => `ranges=${encodeURIComponent(r)}`)
+        .join('&')}`;
+
+      const res = await this.fetchWithAuth(url);
+      if (!res.ok) {
+        if (res.status === 401) {
+          throw new Error('Google Sign-In session expired. Please sign in again.');
+        }
+        throw new Error(`Failed to download spreadsheet (${res.status}).`);
+      }
+
+      const data = await res.json();
+      const valueRanges = data.valueRanges || [];
+
+      const kpis = parseDashboardKPIs(valueRanges[0]?.values?.[0] || []);
+      const categories = parseDashboardCategories(valueRanges[1]?.values || []);
+      const lowStock = parseLowStockList(valueRanges[2]?.values || []);
+
+      const itemsByCategory: Record<string, InventoryItem[]> = {};
+      const fetchedSet = new Set<string>();
+
+      preRequestedCats.forEach((catName, idx) => {
+        if (categories.some(c => c.category === catName)) {
+          itemsByCategory[catName] = parseCategoryRows(
+            catName,
+            valueRanges[3 + idx]?.values || []
+          );
+          fetchedSet.add(catName);
+        }
+      });
+
+      const missingCats = categories
+        .map(c => c.category)
+        .filter(name => !fetchedSet.has(name));
+
+      if (missingCats.length > 0) {
+        const missingRanges = missingCats.map(c => `${c}!A7:I18`);
+        const missingUrl = `${GOOGLE_SHEETS_BASE_URL}/${spreadsheetId}/values:batchGet?${missingRanges
+          .map(r => `ranges=${encodeURIComponent(r)}`)
+          .join('&')}`;
+        const missingRes = await this.fetchWithAuth(missingUrl);
+        if (!missingRes.ok) {
+          throw new Error(`Failed to fetch category tabs (${missingRes.status}).`);
+        }
+        const missingData = await missingRes.json();
+        const missingValueRanges = missingData.valueRanges || [];
+        missingCats.forEach((catName, idx) => {
+          itemsByCategory[catName] = parseCategoryRows(
+            catName,
+            missingValueRanges[idx]?.values || []
+          );
+        });
+      }
+
+      return { kpis, categories, lowStock, itemsByCategory };
+    }
+
+    throw new Error('No active Google Sheet connection configured.');
+  }
+
+  /**
    * Fetches Dashboard KPIs, Category Summaries, and Low Stock List
    */
   async fetchDashboardData(
@@ -365,32 +571,27 @@ export class GoogleSheetsService {
     categories: CategorySummary[];
     lowStock: LowStockItem[];
   }> {
-    // 1. Google Apps Script Web App
     if (scriptUrl) {
       try {
-        const url = `${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}action=getDashboard`;
-        const res = await fetch(url);
-        if (res.ok) {
-          const data = await res.json();
-          if (data.status === 'ok') {
-            const kpis = parseDashboardKPIs(data.kpis || []);
-            const categories = parseDashboardCategories(data.categories || []);
-            const lowStock = parseLowStockList(data.lowStock || []);
-            return { kpis, categories, lowStock };
-          }
+        const data = await this.fetchAppsScriptGet(scriptUrl, { action: 'getDashboard' });
+        if (data.status === 'ok') {
+          return {
+            kpis: parseDashboardKPIs(data.kpis || []),
+            categories: parseDashboardCategories(data.categories || []),
+            lowStock: parseLowStockList(data.lowStock || []),
+          };
         }
       } catch (err) {
         console.warn('Apps Script fetchDashboardData error, falling back:', err);
       }
     }
 
-    // 2. Google Sheets API v4
     if (this.accessToken) {
       try {
         const ranges = [
-          'Dashboard!B20:E20', // KPIs
-          'Dashboard!A10:H19', // Categories
-          'Dashboard!A45:H56', // Low Stock list
+          'Dashboard!B20:E20',
+          'Dashboard!A10:H19',
+          'Dashboard!A45:H56',
         ];
         const url = `${GOOGLE_SHEETS_BASE_URL}/${spreadsheetId}/values:batchGet?${ranges
           .map(r => `ranges=${encodeURIComponent(r)}`)
@@ -400,24 +601,18 @@ export class GoogleSheetsService {
         if (res.ok) {
           const data = await res.json();
           const valueRanges = data.valueRanges || [];
-
-          const kpiRows = valueRanges[0]?.values?.[0] || [];
-          const categoryRows = valueRanges[1]?.values || [];
-          const lowStockRows = valueRanges[2]?.values || [];
-
-          const kpis = parseDashboardKPIs(kpiRows);
-          const categories = parseDashboardCategories(categoryRows);
-          const lowStock = parseLowStockList(lowStockRows);
-
-          return { kpis, categories, lowStock };
+          return {
+            kpis: parseDashboardKPIs(valueRanges[0]?.values?.[0] || []),
+            categories: parseDashboardCategories(valueRanges[1]?.values || []),
+            lowStock: parseLowStockList(valueRanges[2]?.values || []),
+          };
         }
       } catch (error) {
         console.warn('Google Sheets API error, falling back to cached snapshot:', error);
       }
     }
 
-    // 3. Fallback to cached snapshot
-    const snapshot = await StorageService.getSnapshot();
+    const snapshot = await StorageService.getSnapshot(spreadsheetId);
     return {
       kpis: snapshot.kpis,
       categories: snapshot.categories,
@@ -433,43 +628,35 @@ export class GoogleSheetsService {
     categoryName: string,
     scriptUrl?: string
   ): Promise<InventoryItem[]> {
-    // 1. Google Apps Script Web App
     if (scriptUrl) {
       try {
-        const url = `${scriptUrl}${
-          scriptUrl.includes('?') ? '&' : '?'
-        }action=getItems&category=${encodeURIComponent(categoryName)}`;
-        const res = await fetch(url);
-        if (res.ok) {
-          const data = await res.json();
-          if (data.status === 'ok') {
-            return parseCategoryRows(categoryName, data.values || []);
-          }
+        const data = await this.fetchAppsScriptGet(scriptUrl, {
+          action: 'getItems',
+          category: categoryName,
+        });
+        if (data.status === 'ok') {
+          return parseCategoryRows(categoryName, data.values || []);
         }
       } catch (err) {
         console.warn(`Apps script fetchCategoryItems error for ${categoryName}:`, err);
       }
     }
 
-    // 2. Google Sheets API v4
     if (this.accessToken) {
       try {
         const range = `${categoryName}!A7:I18`;
         const url = `${GOOGLE_SHEETS_BASE_URL}/${spreadsheetId}/values/${encodeURIComponent(range)}`;
-
         const res = await this.fetchWithAuth(url);
         if (res.ok) {
           const data = await res.json();
-          const rawRows = data.values || [];
-          return parseCategoryRows(categoryName, rawRows);
+          return parseCategoryRows(categoryName, data.values || []);
         }
       } catch (error) {
         console.warn(`Error fetching items for category ${categoryName}:`, error);
       }
     }
 
-    // 3. Fallback to snapshot
-    const snapshot = await StorageService.getSnapshot();
+    const snapshot = await StorageService.getSnapshot(spreadsheetId);
     return snapshot.itemsByCategory[categoryName] || [];
   }
 
@@ -489,70 +676,43 @@ export class GoogleSheetsService {
       throw new Error(`Invalid row index ${rowIndex}. Editable rows are 7 to 18.`);
     }
 
-    // 1. Apps Script Web App
     if (scriptUrl) {
-      try {
-        const res = await fetch(scriptUrl, {
-          method: 'POST',
-          body: JSON.stringify({
-            action: 'updateStock',
-            category: categoryName,
-            rowIndex,
-            newStock,
-          }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.success) return true;
-        }
-        throw new Error('Apps Script could not update stock.');
-      } catch (err) {
-        await StorageService.enqueueOfflineUpdate({
-          category: categoryName,
-          rowIndex,
-          newStock,
-        });
-        throw err;
-      }
+      await this.postToAppsScript(scriptUrl, {
+        action: 'updateStock',
+        category: categoryName,
+        rowIndex,
+        newStock,
+      });
+      return true;
     }
 
-    // 2. Google Sheets API v4
     if (this.accessToken) {
-      try {
-        const range = `${categoryName}!E${rowIndex}`;
-        const url = `${GOOGLE_SHEETS_BASE_URL}/${spreadsheetId}/values/${encodeURIComponent(
-          range
-        )}?valueInputOption=USER_ENTERED`;
+      const range = `${categoryName}!E${rowIndex}`;
+      const url = `${GOOGLE_SHEETS_BASE_URL}/${spreadsheetId}/values/${encodeURIComponent(
+        range
+      )}?valueInputOption=USER_ENTERED`;
 
-        const res = await this.fetchWithAuth(url, {
-          method: 'PUT',
-          body: JSON.stringify({
-            range,
-            majorDimension: 'ROWS',
-            values: [[newStock]],
-          }),
-        });
+      const res = await this.fetchWithAuth(url, {
+        method: 'PUT',
+        body: JSON.stringify({
+          range,
+          majorDimension: 'ROWS',
+          values: [[newStock]],
+        }),
+      });
 
-        if (!res.ok) {
-          if (res.status === 403) {
-            throw new Error('Write permission denied. The connected Google Sheet is view-only for your account.');
-          }
-          throw new Error(`Failed to update stock (${res.status})`);
+      if (!res.ok) {
+        if (res.status === 403) {
+          throw new Error('Write permission denied. The connected Google Sheet is view-only for your account.');
         }
-
-        return true;
-      } catch (err) {
-        await StorageService.enqueueOfflineUpdate({
-          category: categoryName,
-          rowIndex,
-          newStock,
-        });
-        throw err;
+        throw new Error(`Failed to update stock (${res.status})`);
       }
+
+      return true;
     }
 
     // Mock mode: update in memory/snapshot
-    const snapshot = await StorageService.getSnapshot();
+    const snapshot = await StorageService.getSnapshot(spreadsheetId);
     const items = snapshot.itemsByCategory[categoryName] || [];
     const target = items.find(it => it.rowIndex === rowIndex);
     if (target) {
@@ -561,7 +721,8 @@ export class GoogleSheetsService {
         snapshot.kpis,
         snapshot.categories,
         snapshot.itemsByCategory,
-        snapshot.lowStock
+        snapshot.lowStock,
+        spreadsheetId
       );
     }
     return true;
@@ -584,27 +745,15 @@ export class GoogleSheetsService {
     },
     scriptUrl?: string
   ): Promise<{ success: boolean; rowIndex: number; capacityWarning?: string }> {
-    // 1. Apps Script Web App
     if (scriptUrl) {
-      const res = await fetch(scriptUrl, {
-        method: 'POST',
-        body: JSON.stringify({
-          action: 'addItem',
-          category: categoryName,
-          ...itemData,
-        }),
+      const data = await this.postToAppsScript(scriptUrl, {
+        action: 'addItem',
+        category: categoryName,
+        ...itemData,
       });
-      if (!res.ok) {
-        throw new Error(`Apps Script addItem failed (${res.status})`);
-      }
-      const data = await res.json();
-      if (!data.success) {
-        throw new Error(data.message || 'Failed to add item via Apps Script.');
-      }
       return { success: true, rowIndex: data.rowIndex };
     }
 
-    // 2. Google Sheets API v4
     const currentItems = await this.fetchCategoryItems(spreadsheetId, categoryName, scriptUrl);
     const capacity = getCategoryCapacity(categoryName, currentItems);
 
@@ -617,7 +766,6 @@ export class GoogleSheetsService {
     const targetRow = capacity.nextRowIndex;
 
     if (!this.accessToken) {
-      // Mock mode
       const newItem: InventoryItem = {
         id: `${categoryName}_${targetRow}`,
         category: categoryName,
@@ -637,7 +785,7 @@ export class GoogleSheetsService {
           itemData.currentStock < itemData.minLimit ? itemData.maxLimit - itemData.currentStock : 0,
         percentOfMax: itemData.maxLimit > 0 ? itemData.currentStock / itemData.maxLimit : 0,
       };
-      const snapshot = await StorageService.getSnapshot();
+      const snapshot = await StorageService.getSnapshot(spreadsheetId);
       if (!snapshot.itemsByCategory[categoryName]) {
         snapshot.itemsByCategory[categoryName] = [];
       }
@@ -646,12 +794,12 @@ export class GoogleSheetsService {
         snapshot.kpis,
         snapshot.categories,
         snapshot.itemsByCategory,
-        snapshot.lowStock
+        snapshot.lowStock,
+        spreadsheetId
       );
       return { success: true, rowIndex: targetRow };
     }
 
-    // Write strictly to Cols A:E in target row
     const range = `${categoryName}!A${targetRow}:E${targetRow}`;
     const url = `${GOOGLE_SHEETS_BASE_URL}/${spreadsheetId}/values/${encodeURIComponent(
       range
@@ -711,23 +859,16 @@ export class GoogleSheetsService {
       throw new Error(`Invalid row index ${rowIndex}. Editable rows are 7 to 18.`);
     }
 
-    // 1. Apps Script Web App
     if (scriptUrl) {
-      const res = await fetch(scriptUrl, {
-        method: 'POST',
-        body: JSON.stringify({
-          action: 'updateItem',
-          category: categoryName,
-          rowIndex,
-          ...itemData,
-        }),
+      await this.postToAppsScript(scriptUrl, {
+        action: 'updateItem',
+        category: categoryName,
+        rowIndex,
+        ...itemData,
       });
-      if (!res.ok) throw new Error(`Apps script updateItem failed (${res.status})`);
-      const data = await res.json();
-      return !!data.success;
+      return true;
     }
 
-    // 2. Google Sheets API v4
     if (this.accessToken) {
       const range = `${categoryName}!A${rowIndex}:E${rowIndex}`;
       const url = `${GOOGLE_SHEETS_BASE_URL}/${spreadsheetId}/values/${encodeURIComponent(
@@ -758,8 +899,7 @@ export class GoogleSheetsService {
       return true;
     }
 
-    // Mock mode
-    const snapshot = await StorageService.getSnapshot();
+    const snapshot = await StorageService.getSnapshot(spreadsheetId);
     const list = snapshot.itemsByCategory[categoryName] || [];
     const item = list.find(it => it.rowIndex === rowIndex);
     if (item) {
@@ -772,7 +912,8 @@ export class GoogleSheetsService {
         snapshot.kpis,
         snapshot.categories,
         snapshot.itemsByCategory,
-        snapshot.lowStock
+        snapshot.lowStock,
+        spreadsheetId
       );
     }
     return true;
@@ -793,22 +934,15 @@ export class GoogleSheetsService {
       throw new Error(`Invalid row index ${rowIndex}. Editable rows are 7 to 18.`);
     }
 
-    // 1. Google Apps Script Web App
     if (scriptUrl) {
-      const res = await fetch(scriptUrl, {
-        method: 'POST',
-        body: JSON.stringify({
-          action: 'deleteItem',
-          category: categoryName,
-          rowIndex,
-        }),
+      await this.postToAppsScript(scriptUrl, {
+        action: 'deleteItem',
+        category: categoryName,
+        rowIndex,
       });
-      if (!res.ok) throw new Error(`Apps script deleteItem failed (${res.status})`);
-      const data = await res.json();
-      return !!data.success;
+      return true;
     }
 
-    // 2. Google Sheets API v4: Clear strictly A{row}:E{row}
     if (this.accessToken) {
       const range = `${categoryName}!A${rowIndex}:E${rowIndex}`;
       const clearUrl = `${GOOGLE_SHEETS_BASE_URL}/${spreadsheetId}/values/${encodeURIComponent(
@@ -819,7 +953,6 @@ export class GoogleSheetsService {
         method: 'POST',
       });
 
-      // Fallback: If :clear fails or lacks permissions, overwrite with empty strings
       if (!clearRes.ok) {
         const putUrl = `${GOOGLE_SHEETS_BASE_URL}/${spreadsheetId}/values/${encodeURIComponent(
           range
@@ -841,15 +974,15 @@ export class GoogleSheetsService {
       return true;
     }
 
-    // Mock mode
-    const snapshot = await StorageService.getSnapshot();
+    const snapshot = await StorageService.getSnapshot(spreadsheetId);
     const list = snapshot.itemsByCategory[categoryName] || [];
     snapshot.itemsByCategory[categoryName] = list.filter(it => it.rowIndex !== rowIndex);
     await StorageService.saveSnapshot(
       snapshot.kpis,
       snapshot.categories,
       snapshot.itemsByCategory,
-      snapshot.lowStock
+      snapshot.lowStock,
+      spreadsheetId
     );
     return true;
   }
@@ -870,7 +1003,6 @@ export class GoogleSheetsService {
       throw new Error('Category name cannot be empty.');
     }
 
-    // 1. Get dashboard categories to find next available slot in A10:A19
     const dashboardData = await this.fetchDashboardData(spreadsheetId, scriptUrl);
     const targetDashboardRow = findNextCategoryRow(dashboardData.categories);
 
@@ -880,24 +1012,16 @@ export class GoogleSheetsService {
       );
     }
 
-    // 2. Apps Script Web App
     if (scriptUrl) {
-      const res = await fetch(scriptUrl, {
-        method: 'POST',
-        body: JSON.stringify({
-          action: 'addCategory',
-          categoryName: trimmed,
-          dashboardRow: targetDashboardRow,
-        }),
+      const data = await this.postToAppsScript(scriptUrl, {
+        action: 'addCategory',
+        categoryName: trimmed,
+        dashboardRow: targetDashboardRow,
       });
-      if (!res.ok) throw new Error(`Apps script addCategory failed (${res.status})`);
-      const data = await res.json();
       return { success: true, dashboardRow: data.dashboardRow || targetDashboardRow };
     }
 
-    // 3. Google Sheets API v4
     if (this.accessToken) {
-      // Fetch sheet list to get sheetId for 'Category Template'
       const metaRes = await this.fetchWithAuth(
         `${GOOGLE_SHEETS_BASE_URL}/${spreadsheetId}?fields=sheets(properties(sheetId,title))`
       );
@@ -917,7 +1041,6 @@ export class GoogleSheetsService {
         throw new Error('Could not find "Category Template" sheet tab to duplicate.');
       }
 
-      // Duplicate and rename sheet via batchUpdate
       const duplicateRes = await this.fetchWithAuth(
         `${GOOGLE_SHEETS_BASE_URL}/${spreadsheetId}:batchUpdate`,
         {
@@ -942,7 +1065,6 @@ export class GoogleSheetsService {
         );
       }
 
-      // Register new category name in Dashboard!A{targetDashboardRow}
       const writeUrl = `${GOOGLE_SHEETS_BASE_URL}/${spreadsheetId}/values/Dashboard!A${targetDashboardRow}?valueInputOption=USER_ENTERED`;
       const writeRes = await this.fetchWithAuth(writeUrl, {
         method: 'PUT',
@@ -963,8 +1085,7 @@ export class GoogleSheetsService {
       };
     }
 
-    // Mock mode
-    const snapshot = await StorageService.getSnapshot();
+    const snapshot = await StorageService.getSnapshot(spreadsheetId);
     snapshot.categories.push({
       category: trimmed,
       rowIndex: targetDashboardRow,
@@ -981,7 +1102,8 @@ export class GoogleSheetsService {
       snapshot.kpis,
       snapshot.categories,
       snapshot.itemsByCategory,
-      snapshot.lowStock
+      snapshot.lowStock,
+      spreadsheetId
     );
     return { success: true, dashboardRow: targetDashboardRow };
   }

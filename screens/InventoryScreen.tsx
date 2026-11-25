@@ -23,6 +23,7 @@ interface InventoryScreenProps {
   onSelectCategory: (category: string) => void;
   items: InventoryItem[];
   isRefreshing: boolean;
+  isSyncing?: boolean;
   onRefresh: () => void;
   onUpdateStock: (category: string, rowIndex: number, newStock: number, itemName: string, unit: string, minLimit: number, maxLimit: number) => Promise<void>;
   onEditItem: (item: InventoryItem) => void;
@@ -36,6 +37,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   onSelectCategory,
   items,
   isRefreshing,
+  isSyncing = false,
   onRefresh,
   onUpdateStock,
   onEditItem,
@@ -193,6 +195,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           <ItemStockCard
             key={item.id}
             item={item}
+            disabled={isRefreshing || isSyncing}
             onIncrement={() => handleStepStock(item, 'increment')}
             onDecrement={() => handleStepStock(item, 'decrement')}
             onTapNumber={() => setQuickEditItem(item)}

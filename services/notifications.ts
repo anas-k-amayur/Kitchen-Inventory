@@ -147,7 +147,11 @@ TaskManager.defineTask(BACKGROUND_SYNC_TASK, async () => {
       return BackgroundFetch.BackgroundFetchResult.NoData;
     }
 
-    const { lowStock } = await sheetsService.fetchDashboardData(activeSheetId);
+    const savedSheets = await StorageService.getSavedSheets();
+    const activeSheet = savedSheets.find(s => s.id === activeSheetId);
+    const scriptUrl = activeSheet?.scriptUrl || settings.defaultScriptUrl || undefined;
+
+    const { lowStock } = await sheetsService.fetchDashboardData(activeSheetId, scriptUrl);
     if (lowStock && lowStock.length > 0) {
       await Notifications.scheduleNotificationAsync({
         content: {

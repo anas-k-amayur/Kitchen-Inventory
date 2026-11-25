@@ -20,6 +20,7 @@ const KEYS = {
   SAVED_SHEETS: '@kitchen_inventory_saved_sheets',
   USER_SETTINGS: '@kitchen_inventory_settings',
   USER_ACCOUNT: '@kitchen_inventory_account',
+  SNAPSHOT_SHEET_ID: '@kitchen_inventory_snapshot_sheet_id',
   SNAPSHOT_KPIS: '@kitchen_inventory_snapshot_kpis',
   SNAPSHOT_CATEGORIES: '@kitchen_inventory_snapshot_categories',
   SNAPSHOT_ITEMS: '@kitchen_inventory_snapshot_items',
@@ -154,38 +155,66 @@ export const StorageService = {
     }
   },
 
-  // Snapshot cache for offline resilience
+  // Snapshot cache for offline resilience (scoped by sheetId)
   async saveSnapshot(
     kpis: DashboardKPIs,
     categories: CategorySummary[],
     itemsByCategory: Record<string, InventoryItem[]>,
-    lowStock: LowStockItem[]
+    lowStock: LowStockItem[],
+    sheetId?: string
   ): Promise<void> {
     try {
-      await Promise.all([
+      const writes: Promise<void>[] = [
         AsyncStorage.setItem(KEYS.SNAPSHOT_KPIS, JSON.stringify(kpis)),
         AsyncStorage.setItem(KEYS.SNAPSHOT_CATEGORIES, JSON.stringify(categories)),
         AsyncStorage.setItem(KEYS.SNAPSHOT_ITEMS, JSON.stringify(itemsByCategory)),
         AsyncStorage.setItem(KEYS.SNAPSHOT_LOW_STOCK, JSON.stringify(lowStock)),
-      ]);
+      ];
+      if (sheetId) {
+        writes.push(AsyncStorage.setItem(KEYS.SNAPSHOT_SHEET_ID, sheetId));
+      }
+      await Promise.all(writes);
     } catch (e) {
       console.error('Failed to save offline snapshot', e);
     }
   },
 
-  async getSnapshot(): Promise<{
+  async getSnapshot(sheetId?: string): Promise<{
     kpis: DashboardKPIs;
     categories: CategorySummary[];
     itemsByCategory: Record<string, InventoryItem[]>;
     lowStock: LowStockItem[];
   }> {
+    const emptySnapshot = {
+      kpis: { totalItems: 0, optimal: 0, belowMin: 0, aboveMax: 0 },
+      categories: [],
+      itemsByCategory: {},
+      lowStock: [],
+    };
+    const isRealSheet = Boolean(sheetId && sheetId !== 'demo-kitchen-sheet-12345');
+
     try {
-      const [kpisStr, catStr, itemsStr, lowStr] = await Promise.all([
+      const [storedSheetId, kpisStr, catStr, itemsStr, lowStr] = await Promise.all([
+        AsyncStorage.getItem(KEYS.SNAPSHOT_SHEET_ID),
         AsyncStorage.getItem(KEYS.SNAPSHOT_KPIS),
         AsyncStorage.getItem(KEYS.SNAPSHOT_CATEGORIES),
         AsyncStorage.getItem(KEYS.SNAPSHOT_ITEMS),
         AsyncStorage.getItem(KEYS.SNAPSHOT_LOW_STOCK),
       ]);
+
+      // Never return mock data or another sheet's snapshot for a real connected Google Sheet
+      if (isRealSheet && storedSheetId !== sheetId) {
+        return emptySnapshot;
+      }
+
+      if (isRealSheet) {
+        return {
+          kpis: kpisStr ? JSON.parse(kpisStr) : emptySnapshot.kpis,
+          categories: catStr ? JSON.parse(catStr) : [],
+          itemsByCategory: itemsStr ? JSON.parse(itemsStr) : {},
+          lowStock: lowStr ? JSON.parse(lowStr) : [],
+        };
+      }
 
       return {
         kpis: kpisStr ? JSON.parse(kpisStr) : INITIAL_MOCK_KPIS,
@@ -194,6 +223,9 @@ export const StorageService = {
         lowStock: lowStr ? JSON.parse(lowStr) : INITIAL_MOCK_LOW_STOCK,
       };
     } catch {
+      if (isRealSheet) {
+        return emptySnapshot;
+      }
       return {
         kpis: INITIAL_MOCK_KPIS,
         categories: INITIAL_MOCK_CATEGORIES,

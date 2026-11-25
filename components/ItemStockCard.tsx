@@ -42,16 +42,18 @@ export const ItemStockCard: React.FC<ItemStockCardProps> = ({
         <View style={styles.badgeAndEdit}>
           <StatusBadge status={item.stockStatus} size="small" />
           <TouchableOpacity
-            style={styles.editButton}
+            style={[styles.editButton, disabled && styles.btnDisabled]}
             onPress={onEdit}
+            disabled={disabled}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
             <Ionicons name="create-outline" size={18} color={Colors.textSecondary} />
           </TouchableOpacity>
           {onDelete && (
             <TouchableOpacity
-              style={styles.deleteButton}
+              style={[styles.deleteButton, disabled && styles.btnDisabled]}
               onPress={onDelete}
+              disabled={disabled}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
               <Ionicons name="trash-outline" size={17} color={Colors.dangerText} />
@@ -85,8 +87,9 @@ export const ItemStockCard: React.FC<ItemStockCardProps> = ({
 
           {/* Tappable Stock Number */}
           <TouchableOpacity
-            style={styles.numberButton}
+            style={[styles.numberButton, disabled && styles.btnDisabled]}
             onPress={onTapNumber}
+            disabled={disabled}
             activeOpacity={0.6}
           >
             <Text style={styles.numberText}>{formatStockValue(item.currentStock)}</Text>
