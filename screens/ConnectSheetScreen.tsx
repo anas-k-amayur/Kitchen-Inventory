@@ -10,6 +10,7 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
+  Image,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { Colors, BorderRadius, Typography, Spacing } from '../constants/theme';
@@ -172,9 +173,11 @@ export const ConnectSheetScreen: React.FC<ConnectSheetScreenProps> = ({
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         {/* Header Branding */}
         <View style={styles.brandHeader}>
-          <View style={styles.iconCircle}>
-            <Ionicons name="restaurant" size={32} color={Colors.primary} />
-          </View>
+          <Image
+            source={require('../assets/logo.png')}
+            style={styles.brandLogo}
+            resizeMode="contain"
+          />
           <Text style={styles.title}>Connect Kitchen Sheet</Text>
           <Text style={styles.subtitle}>
             Link your family's Google Sheet for real-time stock sync, formula preservation, and low-stock alerts.
@@ -409,13 +412,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: Spacing.xxl,
   },
-  iconCircle: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-    backgroundColor: Colors.primaryTint,
-    justifyContent: 'center',
-    alignItems: 'center',
+  brandLogo: {
+    width: 84,
+    height: 84,
     marginBottom: Spacing.md,
   },
   title: {

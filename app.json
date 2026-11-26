@@ -19,7 +19,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#2D5A3C"
+        "backgroundColor": "#335B43"
       },
       "package": "com.kitcheninventory.app",
       "permissions": [
@@ -34,8 +34,8 @@
       [
         "expo-notifications",
         {
-          "icon": "./assets/icon.png",
-          "color": "#2D5A3C",
+          "icon": "./assets/notification-icon.png",
+          "color": "#335B43",
           "sounds": []
         }
       ],
