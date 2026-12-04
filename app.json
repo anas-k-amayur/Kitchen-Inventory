@@ -2,7 +2,7 @@
   "expo": {
     "name": "Kitchen Inventory",
     "slug": "kitchen-inventory",
-    "version": "1.0.0",
+    "version": "1.0.6",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -19,13 +19,14 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#335B43"
+        "backgroundColor": "#315641"
       },
       "package": "com.kitcheninventory.app",
       "permissions": [
         "NOTIFICATIONS",
         "RECEIVE_BOOT_COMPLETED"
-      ]
+      ],
+      "versionCode": 7
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -40,7 +41,8 @@
         }
       ],
       "expo-asset",
-      "expo-font"
+      "expo-font",
+      "expo-secure-store"
     ],
     "extra": {
       "eas": {

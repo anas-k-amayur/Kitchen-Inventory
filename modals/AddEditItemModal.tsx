@@ -11,10 +11,12 @@ import {
   Platform,
   Alert,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { Colors, BorderRadius, Typography, Spacing } from '../constants/theme';
-import { InventoryItem } from '../types';
+import { InventoryItem, StockPurchase } from '../types';
 import { UNIT_OPTIONS, DEFAULT_UNIT } from '../constants/units';
 import { formatStockValue } from '../utils/smartStepper';
+import { PurchaseDetails, PurchaseHistory } from '../components/PurchaseHistory';
 
 interface AddEditItemModalProps {
   visible: boolean;
@@ -29,6 +31,13 @@ interface AddEditItemModalProps {
     currentStock: number;
   }) => Promise<void>;
   onDelete?: (item: InventoryItem) => Promise<void>;
+  purchases: readonly StockPurchase[];
+  purchaseUpgradeRequired?: boolean;
+  purchaseEditUpgradeRequired?: boolean;
+  purchaseUnitAndDeleteUpgradeRequired?: boolean;
+  onRecordPurchase: (item: InventoryItem, details: PurchaseDetails) => Promise<void>;
+  onEditPurchase: (purchase: StockPurchase, details: PurchaseDetails) => Promise<void>;
+  onDeletePurchase: (purchase: StockPurchase) => Promise<void>;
 }
 
 export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
@@ -38,6 +47,13 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
   onClose,
   onSave,
   onDelete,
+  purchases,
+  purchaseUpgradeRequired = false,
+  purchaseEditUpgradeRequired = false,
+  purchaseUnitAndDeleteUpgradeRequired = false,
+  onRecordPurchase,
+  onEditPurchase,
+  onDeletePurchase,
 }) => {
   const [name, setName] = useState('');
   const [unit, setUnit] = useState(DEFAULT_UNIT);
@@ -47,6 +63,17 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
   const [minLimit, setMinLimit] = useState('');
   const [currentStock, setCurrentStock] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSavingPurchase, setIsSavingPurchase] = useState(false);
+  const busy = isSubmitting || isSavingPurchase;
+
+  const savePurchase = async (action: () => Promise<void>) => {
+    setIsSavingPurchase(true);
+    try {
+      await action();
+    } finally {
+      setIsSavingPurchase(false);
+    }
+  };
 
   useEffect(() => {
     if (item) {
@@ -159,7 +186,9 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
       visible={visible}
       animationType="slide"
       transparent
-      onRequestClose={onClose}
+      onRequestClose={() => {
+        if (!busy) onClose();
+      }}
     >
       <KeyboardAvoidingView
         style={styles.overlay}
@@ -176,12 +205,18 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
                 Category: <Text style={styles.bold}>{category}</Text> (Writes to Cols A:E)
               </Text>
             </View>
-            <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
-              <Text style={styles.closeBtnText}>✕</Text>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Close item form"
+              onPress={onClose}
+              disabled={busy}
+              style={styles.closeBtn}
+            >
+              <Ionicons name="close" size={20} color={Colors.textMuted} />
             </TouchableOpacity>
           </View>
 
-          <ScrollView style={styles.formScroll} showsVerticalScrollIndicator={false}>
+          <ScrollView style={styles.formScroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             {/* Item Name */}
             <View style={styles.formGroup}>
               <Text style={styles.label}>Item Name *</Text>
@@ -300,15 +335,33 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
                 Written directly to Column E (Formula Columns F:I are preserved!)
               </Text>
             </View>
+            {visible && item && (
+              <PurchaseHistory
+                unit={item.unit}
+                purchases={purchases.filter(purchase =>
+                  purchase.category === item.category && purchase.rowIndex === item.rowIndex
+                )}
+                disabled={isSubmitting}
+                upgradeRequired={purchaseUpgradeRequired}
+                editUpgradeRequired={purchaseEditUpgradeRequired}
+                unitAndDeleteUpgradeRequired={purchaseUnitAndDeleteUpgradeRequired}
+                onRecord={details => savePurchase(() => onRecordPurchase(item, details))}
+                onEdit={(purchase, details) => savePurchase(() => onEditPurchase(purchase, details))}
+                onDelete={purchase => savePurchase(() => onDeletePurchase(purchase))}
+              />
+            )}
           </ScrollView>
 
           {/* Delete Button (Only when editing existing item) */}
           {item && onDelete && (
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Delete Item from Sheet"
               style={styles.deleteButton}
               onPress={handleDelete}
-              disabled={isSubmitting}
+              disabled={busy}
             >
+              <Ionicons name="trash-outline" size={16} color={Colors.dangerText} />
               <Text style={styles.deleteButtonText}>Delete Item from Sheet</Text>
             </TouchableOpacity>
           )}
@@ -316,20 +369,29 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
           {/* Action Footer */}
           <View style={styles.footer}>
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Cancel"
               style={styles.cancelButton}
               onPress={onClose}
-              disabled={isSubmitting}
+              disabled={busy}
             >
+              <Ionicons name="close" size={16} color={Colors.textSecondary} />
               <Text style={styles.cancelButtonText}>Cancel</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.submitButton, isSubmitting && styles.btnDisabled]}
+              accessibilityRole="button"
+              accessibilityLabel={isSubmitting ? 'Saving item' : item ? 'Save Changes' : 'Add Item'}
+              accessibilityState={{ busy: isSubmitting, disabled: busy }}
+              style={[styles.submitButton, busy && styles.btnDisabled]}
               onPress={handleSubmit}
-              disabled={isSubmitting}
+              disabled={busy}
             >
+              {!isSubmitting && (
+                <Ionicons name={item ? 'checkmark' : 'add'} size={16} color={Colors.textLight} />
+              )}
               <Text style={styles.submitButtonText}>
-                {isSubmitting ? 'Saving to Sheets...' : item ? 'Save Changes' : 'Add Item'}
+                {isSubmitting ? 'Saving item...' : item ? 'Save Changes' : 'Add Item'}
               </Text>
             </TouchableOpacity>
           </View>
@@ -379,10 +441,6 @@ const styles = StyleSheet.create({
   },
   closeBtn: {
     padding: 6,
-  },
-  closeBtnText: {
-    fontSize: 20,
-    color: Colors.textMuted,
   },
   formScroll: {
     marginBottom: Spacing.md,
@@ -447,6 +505,10 @@ const styles = StyleSheet.create({
     fontWeight: Typography.fontWeights.bold,
   },
   deleteButton: {
+    flexDirection: 'row',
+    gap: Spacing.xs,
+    justifyContent: 'center',
+    paddingHorizontal: Spacing.sm,
     paddingVertical: 10,
     backgroundColor: '#FDECEC',
     borderRadius: BorderRadius.md,
@@ -456,6 +518,8 @@ const styles = StyleSheet.create({
     borderColor: '#F5C6CB',
   },
   deleteButtonText: {
+    flexShrink: 1,
+    textAlign: 'center',
     color: Colors.dangerText,
     fontSize: Typography.fontSizes.sm,
     fontWeight: Typography.fontWeights.bold,
@@ -469,7 +533,11 @@ const styles = StyleSheet.create({
   },
   cancelButton: {
     flex: 1,
-    height: 48,
+    minHeight: 48,
+    flexDirection: 'row',
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.xs,
+    paddingVertical: Spacing.xs,
     borderRadius: BorderRadius.md,
     backgroundColor: Colors.surfaceSubtle,
     borderWidth: 1,
@@ -478,19 +546,27 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   cancelButtonText: {
+    flexShrink: 1,
+    textAlign: 'center',
     fontSize: Typography.fontSizes.md,
     color: Colors.textSecondary,
     fontWeight: Typography.fontWeights.semibold,
   },
   submitButton: {
     flex: 2,
-    height: 48,
+    minHeight: 48,
+    flexDirection: 'row',
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.xs,
+    paddingVertical: Spacing.xs,
     borderRadius: BorderRadius.md,
     backgroundColor: Colors.primary,
     justifyContent: 'center',
     alignItems: 'center',
   },
   submitButtonText: {
+    flexShrink: 1,
+    textAlign: 'center',
     fontSize: Typography.fontSizes.md,
     color: Colors.textLight,
     fontWeight: Typography.fontWeights.bold,

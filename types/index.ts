@@ -17,6 +17,18 @@ export interface InventoryItem {
   lowIdx?: number | null; // Col I
 }
 
+export interface StockPurchase {
+  id: string;
+  category: string;
+  rowIndex: number; // 0 for a purchase archived after its item was deleted
+  name: string;
+  unit: string;
+  purchasedAt: string;
+  quantity: number;
+  price: number;
+  place: string;
+}
+
 export interface CategorySummary {
   category: string;
   rowIndex: number; // 10 to 19
@@ -55,7 +67,8 @@ export interface ConnectedSheet {
   label: string; // e.g. "Home Kitchen", "Vacation Home"
   lastSynced: string;
   isEditor: boolean;
-  scriptUrl?: string; // Optional Google Apps Script Web App bridge URL for live sync
+  scriptUrl?: string; // Apps Script deployment endpoint without its private token
+  secureSync?: boolean; // Owner-managed private connection
 }
 
 export interface UserSettings {

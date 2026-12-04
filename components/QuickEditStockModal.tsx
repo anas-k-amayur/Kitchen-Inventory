@@ -9,6 +9,7 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { Colors, BorderRadius, Typography, Spacing } from '../constants/theme';
 import { InventoryItem } from '../types';
 import { calculateNextStock, formatStockValue, getStepSizeForUnit } from '../utils/smartStepper';
@@ -77,10 +78,12 @@ export const QuickEditStockModal: React.FC<QuickEditStockModalProps> = ({
           {/* Stepper & Input Row */}
           <View style={styles.stepperRow}>
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Decrease stock amount"
               style={styles.stepButton}
               onPress={() => handleStep('decrement')}
             >
-              <Text style={styles.stepButtonText}>-</Text>
+              <Ionicons name="remove" size={22} color={Colors.primary} />
             </TouchableOpacity>
 
             <TextInput
@@ -93,10 +96,12 @@ export const QuickEditStockModal: React.FC<QuickEditStockModalProps> = ({
             />
 
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Increase stock amount"
               style={styles.stepButton}
               onPress={() => handleStep('increment')}
             >
-              <Text style={styles.stepButtonText}>+</Text>
+              <Ionicons name="add" size={22} color={Colors.primary} />
             </TouchableOpacity>
           </View>
 
@@ -107,16 +112,20 @@ export const QuickEditStockModal: React.FC<QuickEditStockModalProps> = ({
           {/* Action buttons */}
           <View style={styles.actionRow}>
             <TouchableOpacity
+              accessibilityRole="button"
               style={[styles.button, styles.cancelButton]}
               onPress={onClose}
             >
+              <Ionicons name="close" size={16} color={Colors.textSecondary} />
               <Text style={styles.cancelButtonText}>Cancel</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
+              accessibilityRole="button"
               style={[styles.button, styles.saveButton]}
               onPress={handleConfirm}
             >
+              <Ionicons name="checkmark" size={16} color={Colors.textLight} />
               <Text style={styles.saveButtonText}>Save Stock</Text>
             </TouchableOpacity>
           </View>
@@ -180,11 +189,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  stepButtonText: {
-    fontSize: 24,
-    fontWeight: Typography.fontWeights.bold,
-    color: Colors.primary,
-  },
   input: {
     borderWidth: 1.5,
     borderColor: Colors.primary,
@@ -210,7 +214,10 @@ const styles = StyleSheet.create({
   },
   button: {
     flex: 1,
-    height: 44,
+    minHeight: 44,
+    flexDirection: 'row',
+    gap: Spacing.xs,
+    padding: Spacing.sm,
     borderRadius: BorderRadius.md,
     justifyContent: 'center',
     alignItems: 'center',
@@ -221,6 +228,7 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
   },
   cancelButtonText: {
+    flexShrink: 1,
     color: Colors.textSecondary,
     fontWeight: Typography.fontWeights.semibold,
   },
@@ -228,6 +236,7 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.primary,
   },
   saveButtonText: {
+    flexShrink: 1,
     color: Colors.textLight,
     fontWeight: Typography.fontWeights.bold,
   },

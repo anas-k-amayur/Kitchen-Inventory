@@ -1,9 +1,11 @@
 import {
   CategorySummary,
+  ConnectedSheet,
   DashboardKPIs,
   InventoryItem,
   LowStockItem,
   SheetVerificationResult,
+  StockPurchase,
 } from '../types';
 import {
   findNextCategoryRow,
@@ -14,193 +16,17 @@ import {
   parseLowStockList,
   SHEET_CONSTANTS,
 } from '../utils/rowMapper';
-import { extractSpreadsheetId } from '../utils/sheetUrlParser';
+import { buildSheetWebUrl, extractSpreadsheetId } from '../utils/sheetUrlParser';
+import {
+  isStockEndpoint,
+  isStockSpreadsheetId,
+  parseStockConnectionLink,
+  readStockCredential,
+  saveStockCredential,
+} from './stockConnection';
 import { StorageService } from './storage';
 
 const GOOGLE_SHEETS_BASE_URL = 'https://sheets.googleapis.com/v4/spreadsheets';
-
-/**
- * Full copy-paste Google Apps Script code to deploy inside any Google Sheet.
- * (Extensions > Apps Script > Paste > Deploy as Web App)
- */
-export const GOOGLE_APPS_SCRIPT_TEMPLATE = `/**
- * Kitchen Inventory Tracker — Google Sheets Bridge Script
- * 1. Open your spreadsheet -> Extensions -> Apps Script
- * 2. Replace all code with this script and Save.
- * 3. Click Deploy -> New deployment -> Select type: Web app
- * 4. Set:
- *    - Execute as: Me
- *    - Who has access: Anyone
- * 5. Click Deploy and copy the Web App URL into the Kitchen Inventory app!
- */
-
-function doGet(e) {
-  try {
-    var action = (e && e.parameter && e.parameter.action) || 'ping';
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-
-    if (action === 'ping') {
-      var sheets = ss.getSheets().map(function(s) { return s.getName(); });
-      var hasDashboard = sheets.some(function(n) { return n.toLowerCase() === 'dashboard'; });
-      var hasTemplate = sheets.some(function(n) { return n.toLowerCase().indexOf('template') !== -1; });
-      return ContentService.createTextOutput(JSON.stringify({
-        status: 'ok',
-        valid: true,
-        title: ss.getName(),
-        isEditor: true,
-        hasDashboardTab: hasDashboard,
-        hasCategoryTemplateTab: hasTemplate,
-        sheets: sheets
-      })).setMimeType(ContentService.MimeType.JSON);
-    }
-
-    if (action === 'getDashboard') {
-      var dash = ss.getSheetByName('Dashboard');
-      if (!dash) throw new Error('Dashboard sheet not found');
-      var kpis = dash.getRange('B20:E20').getValues()[0] || [];
-      var cats = dash.getRange('A10:H19').getValues() || [];
-      var lowStock = dash.getRange('A45:H56').getValues() || [];
-      return ContentService.createTextOutput(JSON.stringify({
-        status: 'ok',
-        kpis: kpis,
-        categories: cats,
-        lowStock: lowStock
-      })).setMimeType(ContentService.MimeType.JSON);
-    }
-
-    if (action === 'getItems') {
-      var category = e.parameter.category;
-      var sheet = ss.getSheetByName(category);
-      if (!sheet) {
-        return ContentService.createTextOutput(JSON.stringify({ status: 'ok', values: [] }))
-          .setMimeType(ContentService.MimeType.JSON);
-      }
-      var values = sheet.getRange('A7:I18').getValues();
-      return ContentService.createTextOutput(JSON.stringify({
-        status: 'ok',
-        values: values
-      })).setMimeType(ContentService.MimeType.JSON);
-    }
-
-    if (action === 'getAllData') {
-      var dash = ss.getSheetByName('Dashboard');
-      if (!dash) throw new Error('Dashboard sheet not found');
-      var kpis = dash.getRange('B20:E20').getValues()[0] || [];
-      var cats = dash.getRange('A10:H19').getValues() || [];
-      var lowStock = dash.getRange('A45:H56').getValues() || [];
-      var itemsByCategory = {};
-      for (var c = 0; c < cats.length; c++) {
-        var catName = cats[c][0] ? cats[c][0].toString().trim() : '';
-        if (catName && catName.toLowerCase().indexOf('total') !== 0) {
-          var catSheet = ss.getSheetByName(catName);
-          itemsByCategory[catName] = catSheet ? catSheet.getRange('A7:I18').getValues() : [];
-        }
-      }
-      return ContentService.createTextOutput(JSON.stringify({
-        status: 'ok',
-        kpis: kpis,
-        categories: cats,
-        lowStock: lowStock,
-        itemsByCategory: itemsByCategory
-      })).setMimeType(ContentService.MimeType.JSON);
-    }
-
-    return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: 'Unknown action' }))
-      .setMimeType(ContentService.MimeType.JSON);
-  } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: err.toString() }))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-}
-
-function doPost(e) {
-  try {
-    var body = e && e.postData && e.postData.contents ? JSON.parse(e.postData.contents) : {};
-    var action = body.action;
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-
-    // 1. UPDATE CURRENT STOCK (Strictly Col E / Col 5)
-    if (action === 'updateStock') {
-      var catSheet = ss.getSheetByName(body.category);
-      if (!catSheet) throw new Error('Category sheet "' + body.category + '" not found');
-      var row = parseInt(body.rowIndex, 10);
-      if (row < 7 || row > 18) throw new Error('Invalid row index: ' + row);
-      catSheet.getRange(row, 5).setValue(body.newStock);
-      return ContentService.createTextOutput(JSON.stringify({ success: true }))
-        .setMimeType(ContentService.MimeType.JSON);
-    }
-
-    // 2. UPDATE ITEM DETAILS (Strictly Cols A:E / 1 to 5)
-    if (action === 'updateItem') {
-      var catSheet = ss.getSheetByName(body.category);
-      if (!catSheet) throw new Error('Category sheet "' + body.category + '" not found');
-      var row = parseInt(body.rowIndex, 10);
-      if (row < 7 || row > 18) throw new Error('Invalid row index: ' + row);
-      catSheet.getRange(row, 1, 1, 5).setValues([[
-        body.name,
-        body.unit,
-        body.maxLimit,
-        body.minLimit,
-        body.currentStock
-      ]]);
-      return ContentService.createTextOutput(JSON.stringify({ success: true }))
-        .setMimeType(ContentService.MimeType.JSON);
-    }
-
-    // 3. ADD NEW ITEM (Strictly Cols A:E in first empty row)
-    if (action === 'addItem') {
-      var catSheet = ss.getSheetByName(body.category);
-      if (!catSheet) throw new Error('Category sheet "' + body.category + '" not found');
-      var aCol = catSheet.getRange('A7:A18').getValues();
-      var targetRow = -1;
-      for (var i = 0; i < aCol.length; i++) {
-        if (!aCol[i][0] || aCol[i][0].toString().trim() === '') {
-          targetRow = 7 + i;
-          break;
-        }
-      }
-      if (targetRow === -1) throw new Error('Category "' + body.category + '" is full (12/12 items).');
-      catSheet.getRange(targetRow, 1, 1, 5).setValues([[
-        body.name,
-        body.unit,
-        body.maxLimit,
-        body.minLimit,
-        body.currentStock
-      ]]);
-      return ContentService.createTextOutput(JSON.stringify({ success: true, rowIndex: targetRow }))
-        .setMimeType(ContentService.MimeType.JSON);
-    }
-
-    // 4. DELETE ITEM (Strictly clears Cols A:E, leaves F:I formulas 100% intact!)
-    if (action === 'deleteItem') {
-      var catSheet = ss.getSheetByName(body.category);
-      if (!catSheet) throw new Error('Category sheet "' + body.category + '" not found');
-      var row = parseInt(body.rowIndex, 10);
-      if (row < 7 || row > 18) throw new Error('Invalid row index: ' + row);
-      catSheet.getRange(row, 1, 1, 5).clearContent();
-      return ContentService.createTextOutput(JSON.stringify({ success: true }))
-        .setMimeType(ContentService.MimeType.JSON);
-    }
-
-    // 5. ADD CATEGORY (Duplicates Category Template tab)
-    if (action === 'addCategory') {
-      var template = ss.getSheetByName('Category Template') || ss.getSheetByName('Template');
-      if (!template) throw new Error('Category Template sheet not found to duplicate');
-      var newSheet = template.copyTo(ss);
-      newSheet.setName(body.categoryName);
-      var dash = ss.getSheetByName('Dashboard');
-      dash.getRange(body.dashboardRow, 1).setValue(body.categoryName);
-      return ContentService.createTextOutput(JSON.stringify({ success: true, dashboardRow: body.dashboardRow }))
-        .setMimeType(ContentService.MimeType.JSON);
-    }
-
-    return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: 'Unknown action' }))
-      .setMimeType(ContentService.MimeType.JSON);
-  } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: err.toString() }))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-}`;
 
 export function isGoogleAppsScriptUrl(url: string): boolean {
   return /script\.google\.com\/macros\/s\/[a-zA-Z0-9-_]+/i.test(url);
@@ -219,6 +45,66 @@ export interface FullSheetDownloadResult {
   categories: CategorySummary[];
   lowStock: LowStockItem[];
   itemsByCategory: Record<string, InventoryItem[]>;
+  purchases?: StockPurchase[];
+  purchaseHistorySupported?: boolean;
+  purchaseEditingSupported?: boolean;
+  purchaseUnitAndDeleteSupported?: boolean;
+}
+
+interface StockRemoteSnapshot extends FullSheetDownloadResult {
+  revision: string;
+  spreadsheetId: string;
+  title: string;
+}
+
+export class StockConnectionError extends Error {
+  constructor(public readonly code: string, message: string) {
+    super(message);
+    this.name = 'StockConnectionError';
+  }
+}
+
+interface StockResponse {
+  ok?: unknown;
+  revision?: unknown;
+  code?: unknown;
+  message?: unknown;
+  spreadsheetId?: unknown;
+  title?: unknown;
+  kpis?: unknown;
+  categories?: unknown;
+  lowStock?: unknown;
+  itemsByCategory?: unknown;
+  purchases?: unknown;
+  purchaseEditingSupported?: unknown;
+  purchaseUnitAndDeleteSupported?: unknown;
+}
+
+const CONNECTION_REJECTED = 'The connection link is invalid or has been revoked. Ask the spreadsheet owner for the current link.';
+const PURCHASE_UPGRADE_REQUIRED = 'Ask the spreadsheet owner to update the kitchen Apps Script deployment, then retry syncing purchase changes.';
+const LEGACY_STOCK_TARGET_ERROR = 'The update must target an inventory category and a row from 7 to 18.';
+const LEGACY_PURCHASE_UNIT_ERROR = 'The purchase item name or unit no longer matches the selected inventory row.';
+
+function parseStockPurchases(value: unknown): StockPurchase[] | undefined {
+  if (value === undefined) return undefined;
+  const invalid = () => new StockConnectionError('unavailable', 'The spreadsheet returned invalid purchase history.');
+  if (!Array.isArray(value)) throw invalid();
+
+  const ids = new Set<string>();
+  return value.map((entry: unknown) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw invalid();
+    const { id, category, rowIndex, name, unit, purchasedAt, quantity, price, place } = entry as Partial<StockPurchase>;
+    if (typeof id !== 'string' || !id || ids.has(id) || typeof category !== 'string' ||
+      typeof rowIndex !== 'number' || !Number.isInteger(rowIndex) ||
+      (rowIndex !== 0 && (rowIndex < SHEET_CONSTANTS.ITEM_START_ROW || rowIndex > SHEET_CONSTANTS.ITEM_END_ROW)) ||
+      typeof name !== 'string' || typeof unit !== 'string' || typeof purchasedAt !== 'string' ||
+      !Number.isFinite(Date.parse(purchasedAt)) || typeof quantity !== 'number' || !Number.isFinite(quantity) ||
+      quantity <= 0 || typeof price !== 'number' || !Number.isFinite(price) || price < 0 || typeof place !== 'string') {
+      throw invalid();
+    }
+    ids.add(id);
+    return { id, category, rowIndex, name, unit, purchasedAt, quantity, price, place };
+  });
 }
 
 export class GoogleSheetsService {
@@ -241,6 +127,177 @@ export class GoogleSheetsService {
 
   getAccessToken(): string | null {
     return this.accessToken;
+  }
+
+  async connectStockSheet(connectionLink: string, label: string): Promise<ConnectedSheet> {
+    const parsed = parseStockConnectionLink(connectionLink);
+    if (!parsed) {
+      throw new StockConnectionError('invalid_request', 'Paste the full private connection link from the spreadsheet owner.');
+    }
+    const { endpoint, token } = parsed;
+    const snapshot = await this.readStockEndpoint(endpoint, token);
+    try {
+      await saveStockCredential(snapshot.spreadsheetId, endpoint, token);
+    } catch {
+      throw new StockConnectionError('unavailable', 'This device could not securely save the connection. Use the Android or iOS app.');
+    }
+
+    return {
+      id: snapshot.spreadsheetId,
+      title: snapshot.title,
+      label: label.trim() || snapshot.title,
+      url: buildSheetWebUrl(snapshot.spreadsheetId),
+      scriptUrl: endpoint,
+      secureSync: true,
+      lastSynced: new Date().toISOString(),
+      isEditor: true,
+    };
+  }
+
+  async readStockSnapshot(sheet: ConnectedSheet): Promise<StockRemoteSnapshot> {
+    const { endpoint, token } = await this.stockAccess(sheet);
+    const snapshot = await this.readStockEndpoint(endpoint, token);
+    if (snapshot.spreadsheetId !== sheet.id) {
+      throw new StockConnectionError('unauthorized', 'The connection now points to another spreadsheet. Reconnect to continue.');
+    }
+    return snapshot;
+  }
+
+  async commitStockOperations(
+    sheet: ConnectedSheet,
+    revision: string,
+    requestId: string,
+    operations: readonly object[]
+  ): Promise<{ revision: string }> {
+    const { endpoint, token } = await this.stockAccess(sheet);
+    const changesPurchaseUnit = operations.some(operation => 'type' in operation &&
+      operation.type === 'editPurchase' && 'unit' in operation && operation.unit !== undefined);
+    if (changesPurchaseUnit) {
+      // Earlier deployments accept price and quantity changes while ignoring the new unit field.
+      const current = await this.stockRequest(endpoint, token, { action: 'read' });
+      if (current.spreadsheetId !== sheet.id) {
+        throw new StockConnectionError('unauthorized', 'The connection now points to another spreadsheet. Reconnect to continue.');
+      }
+      if (current.purchaseUnitAndDeleteSupported !== true) {
+        throw new StockConnectionError('upgrade_required', PURCHASE_UPGRADE_REQUIRED);
+      }
+    }
+    try {
+      const response = await this.stockRequest(endpoint, token, {
+        action: 'commit',
+        revision,
+        requestId,
+        operations,
+      });
+      return { revision: this.stockRevision(response) };
+    } catch (error) {
+      if (error instanceof StockConnectionError && error.code === 'invalid_request' &&
+        (error.message === 'The stock operation is unknown.' ||
+          (operations.length === 1 && error.message === LEGACY_STOCK_TARGET_ERROR)) &&
+        operations.some(operation => 'type' in operation &&
+          (operation.type === 'purchase' || operation.type === 'editPurchase' || operation.type === 'deletePurchase'))) {
+        throw new StockConnectionError('upgrade_required', PURCHASE_UPGRADE_REQUIRED);
+      }
+      if (error instanceof StockConnectionError && error.code === 'invalid_request' &&
+        error.message === LEGACY_PURCHASE_UNIT_ERROR &&
+        operations.some(operation => 'type' in operation && operation.type === 'purchase')) {
+        throw new StockConnectionError('upgrade_required', PURCHASE_UPGRADE_REQUIRED);
+      }
+      throw error;
+    }
+  }
+
+  private async stockAccess(sheet: ConnectedSheet): Promise<{ endpoint: string; token: string }> {
+    const endpoint = sheet.scriptUrl;
+    if (!isStockEndpoint(endpoint)) {
+      throw new StockConnectionError('unauthorized', CONNECTION_REJECTED);
+    }
+    const token = await readStockCredential(sheet);
+    if (!token) throw new StockConnectionError('unauthorized', CONNECTION_REJECTED);
+    return { endpoint, token };
+  }
+
+  private async readStockEndpoint(endpoint: string, token: string): Promise<StockRemoteSnapshot> {
+    const response = await this.stockRequest(endpoint, token, { action: 'read' });
+    const { spreadsheetId, title, kpis, categories, lowStock, itemsByCategory } = response;
+    if (!isStockSpreadsheetId(spreadsheetId) || typeof title !== 'string' ||
+      !Array.isArray(kpis) || !Array.isArray(categories) || !Array.isArray(lowStock) ||
+      !itemsByCategory || typeof itemsByCategory !== 'object' || Array.isArray(itemsByCategory)) {
+      throw new StockConnectionError('unavailable', 'The spreadsheet returned an invalid inventory.');
+    }
+    const parsedCategories = parseDashboardCategories(categories);
+    const rawItems = itemsByCategory as Record<string, unknown>;
+    const itemEntries = parsedCategories.map(({ category }) => {
+      const rows = rawItems[category];
+      if (!Array.isArray(rows)) {
+        throw new StockConnectionError('unavailable', 'The spreadsheet returned an invalid category.');
+      }
+      return [category, parseCategoryRows(category, rows)] as const;
+    });
+    const purchases = parseStockPurchases(response.purchases);
+    return {
+      spreadsheetId,
+      title,
+      revision: this.stockRevision(response),
+      kpis: parseDashboardKPIs(kpis),
+      categories: parsedCategories,
+      lowStock: parseLowStockList(lowStock),
+      itemsByCategory: Object.fromEntries(itemEntries),
+      purchaseHistorySupported: purchases !== undefined,
+      purchaseEditingSupported: response.purchaseEditingSupported === true,
+      purchaseUnitAndDeleteSupported: response.purchaseUnitAndDeleteSupported === true,
+      ...(purchases ? { purchases } : {}),
+    };
+  }
+
+  private stockRevision(response: StockResponse): string {
+    if (typeof response.revision !== 'string' || !/^[a-f0-9]{64}$/.test(response.revision)) {
+      throw new StockConnectionError('unavailable', 'The spreadsheet returned an invalid revision.');
+    }
+    return response.revision;
+  }
+
+  private async stockRequest(
+    endpoint: string,
+    token: string,
+    payload: Record<string, unknown>
+  ): Promise<StockResponse> {
+    if (!isStockEndpoint(endpoint)) {
+      throw new StockConnectionError('unauthorized', CONNECTION_REJECTED);
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ ...payload, token }),
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      if (response.status === 401 || response.status === 403) {
+        throw new StockConnectionError('unauthorized', CONNECTION_REJECTED);
+      }
+      if (!response.ok) {
+        throw new StockConnectionError('unavailable', 'The kitchen spreadsheet is currently unavailable.');
+      }
+      const data: StockResponse = await response.json();
+      if (data?.ok !== true) {
+        const code = typeof data?.code === 'string' ? data.code : 'unavailable';
+        const message = code === 'unauthorized' ? CONNECTION_REJECTED :
+          (typeof data?.message === 'string' ? data.message : 'The spreadsheet rejected the request.');
+        throw new StockConnectionError(code, message.split(token).join('[redacted]'));
+      }
+      return data;
+    } catch (error) {
+      if (error instanceof StockConnectionError) throw error;
+      const message = controller.signal.aborted
+        ? 'The kitchen spreadsheet took too long to respond.'
+        : 'The kitchen spreadsheet could not be reached.';
+      throw new StockConnectionError('unavailable', message);
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   private async fetchWithAuth(url: string, options: RequestInit = {}): Promise<Response> {

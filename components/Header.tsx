@@ -7,6 +7,7 @@ interface HeaderProps {
   title: string;
   sheetLabel?: string;
   lastSynced?: string;
+  syncStatus?: string;
   isSyncing?: boolean;
   onRefresh?: () => void;
   onOpenSettings?: () => void;
@@ -16,6 +17,7 @@ export const Header: React.FC<HeaderProps> = ({
   title,
   sheetLabel,
   lastSynced,
+  syncStatus,
   isSyncing = false,
   onRefresh,
   onOpenSettings,
@@ -34,8 +36,8 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </View>
         <Text style={styles.screenTitle}>{title}</Text>
-        {lastSynced && (
-          <Text style={styles.lastSyncedText}>Last synced: {lastSynced}</Text>
+        {(syncStatus || lastSynced) && (
+          <Text style={styles.lastSyncedText}>{syncStatus || 'Last synced: ' + lastSynced}</Text>
         )}
       </View>
 

@@ -3,6 +3,7 @@ import {
   DashboardKPIs,
   InventoryItem,
   LowStockItem,
+  StockPurchase,
 } from '../types';
 import {
   calculateCategoryHealth,
@@ -18,6 +19,10 @@ export interface SheetSnapshotData {
   itemsByCategory: Record<string, InventoryItem[]>;
   lowStock: LowStockItem[];
   downloadedAt: number;
+  purchases?: StockPurchase[];
+  purchaseHistorySupported?: boolean;
+  purchaseEditingSupported?: boolean;
+  purchaseUnitAndDeleteSupported?: boolean;
 }
 
 export interface ConflictCheckResult {

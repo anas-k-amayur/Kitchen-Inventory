@@ -17,22 +17,20 @@ interface ShoppingListScreenProps {
   lowStockItems: LowStockItem[];
   isRefreshing: boolean;
   onRefresh: () => void;
+  onEditItem: (item: LowStockItem) => void;
   onRestockItem: (item: LowStockItem, newStock: number) => Promise<void>;
-  onRestockAll: () => Promise<void>;
 }
 
 export const ShoppingListScreen: React.FC<ShoppingListScreenProps> = ({
   lowStockItems,
   isRefreshing,
   onRefresh,
+  onEditItem,
   onRestockItem,
-  onRestockAll,
 }) => {
   const [restockingId, setRestockingId] = useState<string | null>(null);
-  const [isRestockingAll, setIsRestockingAll] = useState(false);
 
-  const handleRestockSingle = async (item: LowStockItem) => {
-    const key = `${item.category}_${item.name}`;
+  const handleRestockSingle = async (item: LowStockItem, key: string) => {
     setRestockingId(key);
     try {
       // Restock to maximum limit
@@ -44,52 +42,15 @@ export const ShoppingListScreen: React.FC<ShoppingListScreenProps> = ({
     }
   };
 
-  const handleConfirmRestockAll = () => {
-    if (lowStockItems.length === 0) return;
-    Alert.alert(
-      'Restock All Items?',
-      `This will update all ${lowStockItems.length} items to their Maximum Limits in your shared Google Sheet.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Restock All',
-          style: 'default',
-          onPress: async () => {
-            setIsRestockingAll(true);
-            try {
-              await onRestockAll();
-            } finally {
-              setIsRestockingAll(false);
-            }
-          },
-        },
-      ]
-    );
-  };
-
   return (
     <View style={styles.container}>
-      {/* Top Banner & Quick Action */}
       <View style={styles.topBar}>
-        <View style={styles.summaryTextGroup}>
-          <Text style={styles.summaryTitle}>
-            {lowStockItems.length} {lowStockItems.length === 1 ? 'Item' : 'Items'} to Buy
-          </Text>
-          <Text style={styles.summarySubtitle}>
-            Synced live from Dashboard!A45:H56 and category sheets
-          </Text>
-        </View>
-
-        {lowStockItems.length > 0 && (
-          <TouchableOpacity
-            style={[styles.restockAllBtn, isRestockingAll && styles.btnDisabled]}
-            onPress={handleConfirmRestockAll}
-            disabled={isRestockingAll}
-          >
-            <Ionicons name="checkmark-done" size={16} color={Colors.textLight} />
-            <Text style={styles.restockAllBtnText}>Restock All</Text>
-          </TouchableOpacity>
-        )}
+        <Text style={styles.summaryTitle}>
+          {lowStockItems.length} {lowStockItems.length === 1 ? 'Item' : 'Items'} to Buy
+        </Text>
+        <Text style={styles.summarySubtitle}>
+          Synced live from Dashboard!A45:H56 and category sheets
+        </Text>
       </View>
 
       <ScrollView
@@ -105,42 +66,58 @@ export const ShoppingListScreen: React.FC<ShoppingListScreenProps> = ({
         showsVerticalScrollIndicator={false}
       >
         {lowStockItems.map((item, idx) => {
-          const key = `${item.category}_${item.name}_${idx}`;
-          const isBusy = restockingId === `${item.category}_${item.name}`;
+          const hasItemRow = item.sheetRowIndex !== undefined;
+          const key = hasItemRow ? `${item.category}:${item.sheetRowIndex}` : `unlinked-${idx}`;
+          const isBusy = restockingId === key;
 
           return (
             <View key={key} style={styles.card}>
-              <View style={styles.cardHeader}>
-                <View style={styles.categoryTag}>
-                  <Text style={styles.categoryTagText}>{item.category}</Text>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel={`Edit ${item.name} in ${item.category}`}
+                accessibilityValue={{
+                  text: `Current stock ${formatStockValue(item.currentStock)} ${item.unit}. ` +
+                    `Need to buy ${formatStockValue(item.qtyToRestock)} ${item.unit}.`,
+                }}
+                onPress={() => onEditItem(item)}
+                disabled={!hasItemRow}
+                activeOpacity={0.7}
+              >
+                <View style={styles.cardHeader}>
+                  <View style={styles.categoryTag}>
+                    <Text style={styles.categoryTagText}>{item.category}</Text>
+                  </View>
+                  <View style={styles.lowBadge}>
+                    <Text style={styles.lowBadgeText}>Below Min</Text>
+                  </View>
                 </View>
-                <View style={styles.lowBadge}>
-                  <Text style={styles.lowBadgeText}>Below Min</Text>
-                </View>
-              </View>
 
-              <View style={styles.mainInfoRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.itemName}>{item.name}</Text>
-                  <Text style={styles.stockDetails}>
-                    Current: <Text style={styles.boldRed}>{formatStockValue(item.currentStock)}</Text> {item.unit} (Min: {formatStockValue(item.minLimit)} | Max: {formatStockValue(item.maxLimit)})
-                  </Text>
-                </View>
+                <View style={styles.mainInfoRow}>
+                  <View style={styles.itemDetails}>
+                    <View style={styles.itemNameRow}>
+                      <Text style={styles.itemName}>{item.name}</Text>
+                      {hasItemRow && <Ionicons name="create-outline" size={16} color={Colors.primaryDark} />}
+                    </View>
+                    <Text style={styles.stockDetails}>
+                      Current: <Text style={styles.boldRed}>{formatStockValue(item.currentStock)}</Text> {item.unit} (Min: {formatStockValue(item.minLimit)} | Max: {formatStockValue(item.maxLimit)})
+                    </Text>
+                  </View>
 
-                {/* Qty to Restock Pill */}
-                <View style={styles.qtyBox}>
-                  <Text style={styles.qtyLabel}>Need to buy</Text>
-                  <Text style={styles.qtyValue}>
-                    +{formatStockValue(item.qtyToRestock)} <Text style={styles.qtyUnit}>{item.unit}</Text>
-                  </Text>
+                  <View style={styles.qtyBox}>
+                    <Text style={styles.qtyLabel}>Need to buy</Text>
+                    <Text style={styles.qtyValue}>
+                      +{formatStockValue(item.qtyToRestock)} <Text style={styles.qtyUnit}>{item.unit}</Text>
+                    </Text>
+                  </View>
                 </View>
-              </View>
+              </TouchableOpacity>
 
               {/* Action: Mark Restocked */}
               <View style={styles.cardFooter}>
                 <TouchableOpacity
+                  accessibilityRole="button"
                   style={[styles.restockButton, isBusy && styles.btnDisabled]}
-                  onPress={() => handleRestockSingle(item)}
+                  onPress={() => handleRestockSingle(item, key)}
                   disabled={isBusy}
                   activeOpacity={0.7}
                 >
@@ -181,12 +158,6 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.md,
     borderBottomWidth: 1,
     borderBottomColor: Colors.border,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  summaryTextGroup: {
-    flex: 1,
   },
   summaryTitle: {
     fontSize: Typography.fontSizes.lg,
@@ -197,20 +168,6 @@ const styles = StyleSheet.create({
     fontSize: Typography.fontSizes.xs,
     color: Colors.textSecondary,
     marginTop: 2,
-  },
-  restockAllBtn: {
-    backgroundColor: Colors.primary,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: BorderRadius.md,
-  },
-  restockAllBtnText: {
-    color: Colors.textLight,
-    fontWeight: Typography.fontWeights.bold,
-    fontSize: Typography.fontSizes.xs,
   },
   listContent: {
     padding: Spacing.lg,
@@ -265,7 +222,16 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginVertical: 4,
   },
+  itemDetails: {
+    flex: 1,
+  },
+  itemNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
   itemName: {
+    flexShrink: 1,
     fontSize: Typography.fontSizes.md,
     fontWeight: Typography.fontWeights.bold,
     color: Colors.textPrimary,

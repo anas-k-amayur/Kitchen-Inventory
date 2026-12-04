@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   View,
   Text,
-  TextInput,
   StyleSheet,
   ScrollView,
   Switch,
@@ -11,13 +10,11 @@ import {
   Platform,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
-import * as Sharing from 'expo-sharing';
 import { Colors, BorderRadius, Typography, Spacing } from '../constants/theme';
 import { ConnectedSheet, UserAccount, UserSettings } from '../types';
 import { StorageService } from '../services/storage';
 import { NotificationService } from '../services/notifications';
-import { AuthService } from '../services/auth';
-import { GOOGLE_APPS_SCRIPT_TEMPLATE } from '../services/googleSheets';
+import { deleteStockCredential } from '../services/stockConnection';
 import { Ionicons } from '@expo/vector-icons';
 
 interface SettingsScreenProps {
@@ -26,7 +23,7 @@ interface SettingsScreenProps {
   activeSheet: ConnectedSheet | null;
   savedSheets: ConnectedSheet[];
   onUpdateSettings: (newSettings: Partial<UserSettings>) => void;
-  onSheetUpdated?: (updatedSheet: ConnectedSheet) => Promise<void>;
+  onSheetRemoved?: (sheetId: string) => void;
   onSwitchSheet: (sheetId: string) => void;
   onAddNewSheet: () => void;
   onSignOut: () => void;
@@ -38,7 +35,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   activeSheet,
   savedSheets,
   onUpdateSettings,
-  onSheetUpdated,
+  onSheetRemoved,
   onSwitchSheet,
   onAddNewSheet,
   onSignOut,
@@ -47,33 +44,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [overstockAlerts, setOverstockAlerts] = useState(settings.overstockAlerts);
   const [dailyDigest, setDailyDigest] = useState(settings.dailyDigest);
   const [digestTime, setDigestTime] = useState(settings.dailyDigestTime || '09:00');
-  const [scriptUrl, setScriptUrl] = useState(activeSheet?.scriptUrl || settings.defaultScriptUrl || '');
-  const [clientId, setClientId] = useState(settings.customGoogleClientId || '');
-
-  const handleCopyScriptTemplate = async () => {
-    await Clipboard.setStringAsync(GOOGLE_APPS_SCRIPT_TEMPLATE);
-    Alert.alert(
-      'Script Copied!',
-      'Google Apps Script copied to clipboard!\n\n1. In your Google Sheet, click Extensions > Apps Script.\n2. Paste this code and Save.\n3. Deploy as Web app (Execute as: Me, Access: Anyone).\n4. Copy the Web App URL and paste below.'
-    );
-  };
-
-  const handleSaveSyncSettings = async () => {
-    const trimmedScript = scriptUrl.trim();
-    const trimmedClientId = clientId.trim();
-    await onUpdateSettings({
-      defaultScriptUrl: trimmedScript,
-      customGoogleClientId: trimmedClientId,
-    });
-    if (activeSheet) {
-      const updatedSheet: ConnectedSheet = { ...activeSheet, scriptUrl: trimmedScript || undefined };
-      await StorageService.saveSheet(updatedSheet);
-      if (onSheetUpdated) {
-        await onSheetUpdated(updatedSheet);
-      }
-    }
-    Alert.alert('Saved', 'Live sync configuration updated!');
-  };
 
   const handleToggleLowAlerts = async (val: boolean) => {
     setLowStockAlerts(val);
@@ -94,22 +64,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const handleCopyLink = async () => {
     if (!activeSheet?.url) return;
     await Clipboard.setStringAsync(activeSheet.url);
-    Alert.alert('Copied!', 'Google Sheet link copied to clipboard. Share it with your family members!');
-  };
-
-  const handleShareLink = async () => {
-    if (!activeSheet?.url) return;
-    if (await Sharing.isAvailableAsync()) {
-      // expo-sharing can share files or links depending on platform
-      await Clipboard.setStringAsync(activeSheet.url);
-      Alert.alert(
-        'Share Link',
-        `Link copied to clipboard:\n${activeSheet.url}\n\nSend this link to any family member with Editor access to sync together!`
-      );
-    } else {
-      await Clipboard.setStringAsync(activeSheet.url);
-      Alert.alert('Copied', 'Google Sheet link copied to clipboard.');
-    }
+    Alert.alert('Copied', 'The workbook link is ready to share with people who have Google Sheets access.');
   };
 
   const handleDeleteSheet = (sheet: ConnectedSheet) => {
@@ -122,8 +77,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           text: 'Remove',
           style: 'destructive',
           onPress: async () => {
-            await StorageService.removeSheet(sheet.id);
-            Alert.alert('Removed', 'Sheet connection removed.');
+            try {
+              await deleteStockCredential(sheet);
+              await StorageService.removeSheet(sheet.id);
+              onSheetRemoved?.(sheet.id);
+              Alert.alert('Removed', 'Sheet connection removed.');
+            } catch {
+              Alert.alert('Removal Failed', 'The private connection could not be removed from this device.');
+            }
           },
         },
       ]
@@ -132,28 +93,33 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      {/* Account Info */}
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>GOOGLE ACCOUNT</Text>
-        <View style={styles.card}>
-          <View style={styles.accountRow}>
-            <View style={styles.avatar}>
-              <Ionicons name="person" size={24} color={Colors.primary} />
+      {/* Demo session */}
+      {settings.isDemoMode && (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>DEMO</Text>
+          <View style={styles.card}>
+            <View style={styles.accountRow}>
+              <View style={styles.avatar}>
+                <Ionicons name="person" size={24} color={Colors.primary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.accountName}>
+                  {userAccount?.name || 'Demo Kitchen'}
+                </Text>
+              </View>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Exit Demo"
+                style={styles.signOutBtn}
+                onPress={onSignOut}
+              >
+                <Ionicons name="log-out-outline" size={16} color={Colors.dangerText} />
+                <Text style={styles.signOutText}>Exit Demo</Text>
+              </TouchableOpacity>
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.accountName}>
-                {userAccount?.name || (settings.isDemoMode ? 'Demo Kitchen Chef' : 'Signed Out')}
-              </Text>
-              <Text style={styles.accountEmail}>
-                {userAccount?.email || (settings.isDemoMode ? 'demo.chef@kitchen.local' : 'No account linked')}
-              </Text>
-            </View>
-            <TouchableOpacity style={styles.signOutBtn} onPress={onSignOut}>
-              <Text style={styles.signOutText}>Sign Out</Text>
-            </TouchableOpacity>
           </View>
         </View>
-      </View>
+      )}
 
       {/* Active Kitchen Sheet */}
       <View style={styles.section}>
@@ -171,16 +137,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 <View
                   style={[
                     styles.permBadge,
-                    { backgroundColor: activeSheet.isEditor ? Colors.optimalBg : Colors.warningBg },
+                    { backgroundColor: activeSheet.secureSync ? Colors.optimalBg : Colors.warningBg },
                   ]}
                 >
                   <Text
                     style={[
                       styles.permText,
-                      { color: activeSheet.isEditor ? Colors.optimalText : Colors.warningText },
+                      { color: activeSheet.secureSync ? Colors.optimalText : Colors.warningText },
                     ]}
                   >
-                    {activeSheet.isEditor ? 'Editor Access' : 'View Only'}
+                    {activeSheet.secureSync ? 'Private Link' : settings.isDemoMode ? 'Demo' : 'Reconnect'}
                   </Text>
                 </View>
               </View>
@@ -191,14 +157,18 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
               {/* Share and Copy buttons */}
               <View style={styles.sheetActionRow}>
-                <TouchableOpacity style={styles.sheetActionBtn} onPress={handleCopyLink}>
-                  <Ionicons name="copy-outline" size={16} color={Colors.primary} />
-                  <Text style={styles.sheetActionBtnText}>Copy Link</Text>
-                </TouchableOpacity>
+                {activeSheet.secureSync && (
+                  <TouchableOpacity style={styles.sheetActionBtn} onPress={handleCopyLink}>
+                    <Ionicons name="copy-outline" size={16} color={Colors.primary} />
+                    <Text style={styles.sheetActionBtnText}>Copy Workbook Link</Text>
+                  </TouchableOpacity>
+                )}
 
-                <TouchableOpacity style={styles.sheetActionBtn} onPress={handleShareLink}>
-                  <Ionicons name="share-social-outline" size={16} color={Colors.primary} />
-                  <Text style={styles.sheetActionBtnText}>Share with Family</Text>
+                <TouchableOpacity style={styles.sheetActionBtn} onPress={onAddNewSheet}>
+                  <Ionicons name="link-outline" size={16} color={Colors.primary} />
+                  <Text style={styles.sheetActionBtnText}>
+                    {activeSheet.secureSync ? 'Change Connection' : 'Connect Sheet'}
+                  </Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -244,6 +214,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
                 {!isActive && (
                   <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${s.label} from saved sheets`}
                     style={styles.trashBtn}
                     onPress={() => handleDeleteSheet(s)}
                   >
@@ -257,48 +229,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           {savedSheets.length === 0 && (
             <Text style={styles.emptyText}>No saved sheets yet.</Text>
           )}
-        </View>
-      </View>
-
-      {/* Live Google Sheet Sync Configuration */}
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>GOOGLE SHEET LIVE SYNC</Text>
-        <View style={styles.card}>
-          <Text style={styles.syncCardTitle}>Apps Script Webhook Bridge</Text>
-          <Text style={styles.settingHelp}>
-            Provides 100% reliable real-time updates and formula-safe stock editing without Google Cloud developer approvals.
-          </Text>
-
-          <TouchableOpacity style={styles.copyScriptBtn} onPress={handleCopyScriptTemplate}>
-            <Ionicons name="copy-outline" size={16} color={Colors.primary} />
-            <Text style={styles.copyScriptBtnText}>Copy 1-Click Apps Script Code</Text>
-          </TouchableOpacity>
-
-          <Text style={[styles.settingLabel, { marginTop: 12 }]}>Active Web App URL</Text>
-          <TextInput
-            style={styles.textInput}
-            placeholder="https://script.google.com/macros/s/.../exec"
-            value={scriptUrl}
-            onChangeText={setScriptUrl}
-            autoCapitalize="none"
-            autoCorrect={false}
-            placeholderTextColor={Colors.textMuted}
-          />
-
-          <Text style={[styles.settingLabel, { marginTop: 12 }]}>Google OAuth Web Client ID (Optional)</Text>
-          <TextInput
-            style={styles.textInput}
-            placeholder="xxxx.apps.googleusercontent.com"
-            value={clientId}
-            onChangeText={setClientId}
-            autoCapitalize="none"
-            autoCorrect={false}
-            placeholderTextColor={Colors.textMuted}
-          />
-
-          <TouchableOpacity style={styles.saveSyncBtn} onPress={handleSaveSyncSettings}>
-            <Text style={styles.saveSyncBtnText}>Save Sync Settings</Text>
-          </TouchableOpacity>
         </View>
       </View>
 
@@ -430,11 +360,10 @@ const styles = StyleSheet.create({
     fontWeight: Typography.fontWeights.bold,
     color: Colors.textPrimary,
   },
-  accountEmail: {
-    fontSize: Typography.fontSizes.xs,
-    color: Colors.textSecondary,
-  },
   signOutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: BorderRadius.sm,
@@ -556,50 +485,6 @@ const styles = StyleSheet.create({
     color: Colors.textSecondary,
     marginTop: 2,
     lineHeight: 16,
-  },
-  syncCardTitle: {
-    fontSize: Typography.fontSizes.sm,
-    fontWeight: Typography.fontWeights.bold,
-    color: Colors.textPrimary,
-    marginBottom: 4,
-  },
-  copyScriptBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: Colors.primaryTint,
-    borderRadius: BorderRadius.md,
-    paddingVertical: 10,
-    marginTop: Spacing.sm,
-  },
-  copyScriptBtnText: {
-    fontSize: Typography.fontSizes.xs,
-    fontWeight: Typography.fontWeights.bold,
-    color: Colors.primary,
-  },
-  textInput: {
-    backgroundColor: Colors.surfaceSubtle,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    borderRadius: BorderRadius.md,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: 8,
-    fontSize: Typography.fontSizes.sm,
-    color: Colors.textPrimary,
-    marginTop: 4,
-  },
-  saveSyncBtn: {
-    backgroundColor: Colors.primary,
-    borderRadius: BorderRadius.md,
-    paddingVertical: 10,
-    alignItems: 'center',
-    marginTop: Spacing.md,
-  },
-  saveSyncBtnText: {
-    color: Colors.textLight,
-    fontSize: Typography.fontSizes.sm,
-    fontWeight: Typography.fontWeights.bold,
   },
   emptyText: {
     fontSize: Typography.fontSizes.sm,

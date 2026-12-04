@@ -81,18 +81,25 @@ export const AddCategoryModal: React.FC<AddCategoryModalProps> = ({
 
           <View style={styles.actionRow}>
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Cancel"
               style={styles.cancelBtn}
               onPress={onClose}
               disabled={isSubmitting}
             >
+              <Ionicons name="close" size={16} color={Colors.textSecondary} />
               <Text style={styles.cancelBtnText}>Cancel</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={isSubmitting ? 'Creating Tab' : 'Create Category'}
+              accessibilityState={{ busy: isSubmitting, disabled: isSubmitting }}
               style={[styles.confirmBtn, isSubmitting && styles.btnDisabled]}
               onPress={handleSubmit}
               disabled={isSubmitting}
             >
+              {!isSubmitting && <Ionicons name="add" size={16} color={Colors.textLight} />}
               <Text style={styles.confirmBtnText}>
                 {isSubmitting ? 'Creating Tab...' : 'Create Category'}
               </Text>
@@ -179,7 +186,11 @@ const styles = StyleSheet.create({
   },
   cancelBtn: {
     flex: 1,
-    height: 44,
+    minHeight: 44,
+    flexDirection: 'row',
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.xs,
+    paddingVertical: Spacing.xs,
     borderRadius: BorderRadius.md,
     backgroundColor: Colors.surfaceSubtle,
     borderWidth: 1,
@@ -188,19 +199,27 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   cancelBtnText: {
+    flexShrink: 1,
+    textAlign: 'center',
     color: Colors.textSecondary,
     fontWeight: Typography.fontWeights.semibold,
     fontSize: Typography.fontSizes.sm,
   },
   confirmBtn: {
     flex: 1.5,
-    height: 44,
+    minHeight: 44,
+    flexDirection: 'row',
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.xs,
+    paddingVertical: Spacing.xs,
     borderRadius: BorderRadius.md,
     backgroundColor: Colors.primary,
     justifyContent: 'center',
     alignItems: 'center',
   },
   confirmBtnText: {
+    flexShrink: 1,
+    textAlign: 'center',
     color: Colors.textLight,
     fontWeight: Typography.fontWeights.bold,
     fontSize: Typography.fontSizes.sm,

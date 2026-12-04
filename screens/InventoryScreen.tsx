@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
+  AccessibilityInfo,
   Text,
   StyleSheet,
   ScrollView,
@@ -8,26 +9,40 @@ import {
   TouchableOpacity,
   RefreshControl,
   Alert,
+  type LayoutRectangle,
 } from 'react-native';
 import { Colors, BorderRadius, Typography, Spacing } from '../constants/theme';
-import { InventoryItem, StockStatus } from '../types';
+import { InventoryItem, StockPurchase, StockStatus } from '../types';
 import { ItemStockCard } from '../components/ItemStockCard';
+import { purchaseDateKey } from '../components/PurchaseHistory';
 import { QuickEditStockModal } from '../components/QuickEditStockModal';
 import { calculateNextStock } from '../utils/smartStepper';
 import { getCategoryCapacity } from '../utils/rowMapper';
 import { Ionicons } from '@expo/vector-icons';
+import PagerView from 'react-native-pager-view';
+
+const PAGE_MARGIN = 8;
+
+interface PagerPosition {
+  key: string;
+  index: number;
+  selected: number;
+  target: number | null;
+  userSwipe: boolean;
+}
 
 interface InventoryScreenProps {
   categories: string[];
   selectedCategory: string;
   onSelectCategory: (category: string) => void;
-  items: InventoryItem[];
+  itemsByCategory: Record<string, InventoryItem[]>;
+  purchases?: readonly StockPurchase[];
   isRefreshing: boolean;
   isSyncing?: boolean;
   onRefresh: () => void;
-  onUpdateStock: (category: string, rowIndex: number, newStock: number, itemName: string, unit: string, minLimit: number, maxLimit: number) => Promise<void>;
+  onUpdateStock: (category: string, rowIndex: number, newStock: number, itemName: string, unit: string, minLimit: number, maxLimit: number, expectedStock: number) => Promise<void>;
   onEditItem: (item: InventoryItem) => void;
-  onDeleteItem: (category: string, rowIndex: number, itemName: string) => Promise<void>;
+  onDeleteItem: (item: InventoryItem) => Promise<void>;
   onAddItem: (category: string) => void;
 }
 
@@ -35,7 +50,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   categories,
   selectedCategory,
   onSelectCategory,
-  items,
+  itemsByCategory,
+  purchases,
   isRefreshing,
   isSyncing = false,
   onRefresh,
@@ -48,15 +64,138 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [statusFilter, setStatusFilter] = useState<'All' | 'Below Min' | 'Above Max' | 'OK'>('All');
   const [quickEditItem, setQuickEditItem] = useState<InventoryItem | null>(null);
 
-  // Category capacity
-  const capacity = getCategoryCapacity(selectedCategory, items);
-
-  // Filter items
-  const filteredItems = items.filter(item => {
-    const matchesSearch = item.name.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesStatus = statusFilter === 'All' ? true : item.stockStatus === statusFilter;
-    return matchesSearch && matchesStatus;
+  const activeIndex = Math.max(0, categories.indexOf(selectedCategory));
+  const pagerKey = JSON.stringify(categories);
+  const pager = useRef<PagerView>(null);
+  const pagerPosition = useRef<PagerPosition>({
+    key: pagerKey,
+    index: activeIndex,
+    selected: activeIndex,
+    target: null,
+    userSwipe: false,
   });
+  const reduceMotion = useRef(false);
+  const categoryTabs = useRef<ScrollView>(null);
+  const tabLayouts = useRef(new Map<string, LayoutRectangle>());
+  const tabViewportWidth = useRef(0);
+  const tabScrollX = useRef(0);
+
+  const moveToPage = useCallback((index: number) => {
+    const position = pagerPosition.current;
+    position.userSwipe = false;
+    if (!pager.current || position.target === index ||
+      (position.target === null && position.index === index)) return;
+
+    position.target = index;
+    if (reduceMotion.current) {
+      pager.current.setPageWithoutAnimation(index);
+    } else {
+      pager.current.setPage(index);
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    const position = pagerPosition.current;
+    if (position.key !== pagerKey) {
+      pagerPosition.current = {
+        key: pagerKey,
+        index: activeIndex,
+        selected: activeIndex,
+        target: null,
+        userSwipe: false,
+      };
+      return;
+    }
+    if (position.selected === activeIndex) return;
+    position.selected = activeIndex;
+    moveToPage(activeIndex);
+  }, [activeIndex, moveToPage, pagerKey]);
+
+  useEffect(() => {
+    let listening = true;
+    void AccessibilityInfo.isReduceMotionEnabled().then(value => {
+      if (listening) reduceMotion.current = value;
+    }).catch(() => undefined);
+    const preference = AccessibilityInfo.addEventListener('reduceMotionChanged', value => {
+      reduceMotion.current = value;
+    });
+    return () => {
+      listening = false;
+      preference.remove();
+    };
+  }, []);
+
+  const revealTab = useCallback((category: string) => {
+    const tab = tabLayouts.current.get(category);
+    const width = tabViewportWidth.current;
+    if (!tab || !width) return;
+
+    const left = tab.x - Spacing.md;
+    const right = tab.x + tab.width + Spacing.md;
+    const x = tabScrollX.current;
+    if (left < x) {
+      categoryTabs.current?.scrollTo({ x: Math.max(left, 0), animated: !reduceMotion.current });
+    } else if (right > x + width) {
+      categoryTabs.current?.scrollTo({ x: right - width, animated: !reduceMotion.current });
+    }
+  }, []);
+
+  useEffect(() => {
+    revealTab(selectedCategory);
+  }, [revealTab, selectedCategory]);
+
+  const selectTab = (index: number) => {
+    const category = categories[index];
+    if (!category) return;
+    pagerPosition.current.selected = index;
+    moveToPage(index);
+    onSelectCategory(category);
+  };
+
+  const handleNativeSelection: NonNullable<React.ComponentProps<typeof PagerView>['onPageSelected']> =
+    ({ nativeEvent }) => {
+      const position = pagerPosition.current;
+      const index = nativeEvent.position;
+      if (position.key !== pagerKey || !categories[index]) return;
+      position.index = index;
+      if (position.target === index) position.target = null;
+
+      // Initial and programmatic selections only acknowledge the pager's position.
+      if (!position.userSwipe) return;
+      position.userSwipe = false;
+      if (position.selected === index) return;
+      position.selected = index;
+      onSelectCategory(categories[index]);
+    };
+
+  const handleNativeScrollState: NonNullable<React.ComponentProps<typeof PagerView>['onPageScrollStateChanged']> =
+    ({ nativeEvent }) => {
+      const position = pagerPosition.current;
+      if (position.key !== pagerKey || nativeEvent.pageScrollState !== 'dragging') return;
+      position.userSwipe = true;
+      position.target = null;
+    };
+
+  const recentPurchases = useMemo(() => {
+    const byCategory = new Map<string, Map<number, StockPurchase>>();
+    for (const purchase of purchases ?? []) {
+      const byRow = byCategory.get(purchase.category) ?? new Map<number, StockPurchase>();
+      const current = byRow.get(purchase.rowIndex);
+      if (!current || purchaseDateKey(purchase.purchasedAt) >= purchaseDateKey(current.purchasedAt)) {
+        byRow.set(purchase.rowIndex, purchase);
+      }
+      byCategory.set(purchase.category, byRow);
+    }
+    return byCategory;
+  }, [purchases]);
+
+  const capacity = getCategoryCapacity(selectedCategory, itemsByCategory[selectedCategory] || []);
+  const filters: { value: typeof statusFilter; label: string; icon: React.ComponentProps<typeof Ionicons>['name'] }[] = [
+    { value: 'All', label: 'All', icon: 'apps-outline' },
+    { value: 'Below Min', label: 'Low Stock', icon: 'alert-circle-outline' },
+    { value: 'Above Max', label: 'Above Max', icon: 'arrow-up-circle-outline' },
+    { value: 'OK', label: 'OK', icon: 'checkmark-circle-outline' },
+  ];
 
   const handleStepStock = async (item: InventoryItem, direction: 'increment' | 'decrement') => {
     const nextStock = calculateNextStock(item.currentStock, direction, item.unit);
@@ -68,7 +207,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         item.name,
         item.unit,
         item.minLimit,
-        item.maxLimit
+        item.maxLimit,
+        item.currentStock
       );
     } catch (err: any) {
       Alert.alert('Update Failed', err?.message || 'Could not update stock level.');
@@ -85,11 +225,91 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         quickEditItem.name,
         quickEditItem.unit,
         quickEditItem.minLimit,
-        quickEditItem.maxLimit
+        quickEditItem.maxLimit,
+        quickEditItem.currentStock
       );
     } catch (err: any) {
       Alert.alert('Update Failed', err?.message || 'Could not update stock level.');
     }
+  };
+
+  const renderCategory = (category: string, isSelected: boolean) => {
+    const pageItems = itemsByCategory[category] || [];
+    const query = searchQuery.trim().toLowerCase();
+    const filteredItems = pageItems.filter(item =>
+      item.name.toLowerCase().includes(query) &&
+      (statusFilter === 'All' || item.stockStatus === statusFilter)
+    );
+    return (
+      <ScrollView
+        style={styles.pageList}
+        contentContainerStyle={styles.listContent}
+        scrollEnabled={isSelected}
+        refreshControl={isSelected ? (
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={onRefresh}
+            tintColor={Colors.primary}
+            colors={[Colors.primary]}
+          />
+        ) : undefined}
+        showsVerticalScrollIndicator={false}
+      >
+        {filteredItems.map(item => (
+          <ItemStockCard
+            key={item.id}
+            item={item}
+            lastPurchase={recentPurchases.get(category)?.get(item.rowIndex)}
+            disabled={!isSelected || isRefreshing || isSyncing}
+            onIncrement={() => handleStepStock(item, 'increment')}
+            onDecrement={() => handleStepStock(item, 'decrement')}
+            onTapNumber={() => setQuickEditItem(item)}
+            onEdit={() => onEditItem(item)}
+            onDelete={() => {
+              Alert.alert(
+                'Delete Item',
+                `Are you sure you want to delete "${item.name}" from ${item.category}? This will clear it from Google Sheet while keeping all formula columns intact.`,
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  {
+                    text: 'Delete',
+                    style: 'destructive',
+                    onPress: async () => {
+                      try {
+                        await onDeleteItem(item);
+                      } catch (error: any) {
+                        Alert.alert('Delete Failed', error?.message || 'The item could not be deleted.');
+                      }
+                    },
+                  },
+                ]
+              );
+            }}
+          />
+        ))}
+
+        {filteredItems.length === 0 && (
+          <View style={styles.emptyContainer}>
+            <Ionicons name="nutrition-outline" size={48} color={Colors.textMuted} />
+            <Text style={styles.emptyTitle}>No items found</Text>
+            <Text style={styles.emptySubtitle}>
+              {searchQuery
+                ? `No items matching "${searchQuery}" in ${category}.`
+                : `No items in ${category} yet.`}
+            </Text>
+            {isSelected && !getCategoryCapacity(category, pageItems).isFull && (
+              <TouchableOpacity
+                style={styles.emptyAddBtn}
+                onPress={() => onAddItem(category)}
+              >
+                <Ionicons name="add" size={16} color={Colors.textLight} />
+                <Text style={styles.emptyAddBtnText}>Add First Item</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
+      </ScrollView>
+    );
   };
 
   return (
@@ -97,17 +317,32 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       {/* Horizontal Category Tabs */}
       <View style={styles.tabsWrapper}>
         <ScrollView
+          ref={categoryTabs}
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.tabsScroll}
+          onLayout={({ nativeEvent }) => {
+            tabViewportWidth.current = nativeEvent.layout.width;
+            revealTab(selectedCategory);
+          }}
+          onScroll={({ nativeEvent }) => {
+            tabScrollX.current = nativeEvent.contentOffset.x;
+          }}
+          scrollEventThrottle={16}
         >
-          {categories.map(cat => {
+          {categories.map((cat, index) => {
             const isSelected = cat === selectedCategory;
             return (
               <TouchableOpacity
                 key={cat}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: isSelected }}
                 style={[styles.tabPill, isSelected && styles.tabPillSelected]}
-                onPress={() => onSelectCategory(cat)}
+                onLayout={({ nativeEvent }) => {
+                  tabLayouts.current.set(cat, nativeEvent.layout);
+                  if (isSelected) revealTab(cat);
+                }}
+                onPress={() => selectTab(index)}
               >
                 <Text style={[styles.tabText, isSelected && styles.tabTextSelected]}>
                   {cat}
@@ -130,7 +365,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             placeholderTextColor={Colors.textMuted}
           />
           {searchQuery ? (
-            <TouchableOpacity onPress={() => setSearchQuery('')}>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => setSearchQuery('')}>
               <Ionicons name="close-circle" size={16} color={Colors.textMuted} />
             </TouchableOpacity>
           ) : null}
@@ -161,83 +396,54 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.statusPillsRow}
         >
-          {(['All', 'Below Min', 'Above Max', 'OK'] as const).map(filter => {
-            const isSelected = statusFilter === filter;
+          {filters.map(({ value, label, icon }) => {
+            const isSelected = statusFilter === value;
             return (
               <TouchableOpacity
-                key={filter}
+                key={value}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isSelected }}
                 style={[styles.filterPill, isSelected && styles.filterPillSelected]}
-                onPress={() => setStatusFilter(filter)}
+                onPress={() => setStatusFilter(value)}
               >
-                <Text style={[styles.filterText, isSelected && styles.filterTextSelected]}>
-                  {filter === 'Below Min' ? 'Low Stock' : filter}
-                </Text>
+                <Ionicons name={icon} size={14} color={isSelected ? Colors.textLight : Colors.textSecondary} />
+                <Text style={[styles.filterText, isSelected && styles.filterTextSelected]}>{label}</Text>
               </TouchableOpacity>
             );
           })}
         </ScrollView>
       </View>
 
-      {/* Items List */}
-      <ScrollView
-        contentContainerStyle={styles.listContent}
-        refreshControl={
-          <RefreshControl
-            refreshing={isRefreshing}
-            onRefresh={onRefresh}
-            tintColor={Colors.primary}
-            colors={[Colors.primary]}
-          />
-        }
-        showsVerticalScrollIndicator={false}
-      >
-        {filteredItems.map(item => (
-          <ItemStockCard
-            key={item.id}
-            item={item}
-            disabled={isRefreshing || isSyncing}
-            onIncrement={() => handleStepStock(item, 'increment')}
-            onDecrement={() => handleStepStock(item, 'decrement')}
-            onTapNumber={() => setQuickEditItem(item)}
-            onEdit={() => onEditItem(item)}
-            onDelete={() => {
-              Alert.alert(
-                'Delete Item',
-                `Are you sure you want to delete "${item.name}" from ${item.category}? This will clear it from Google Sheet while keeping all formula columns intact.`,
-                [
-                  { text: 'Cancel', style: 'cancel' },
-                  {
-                    text: 'Delete',
-                    style: 'destructive',
-                    onPress: () => onDeleteItem(item.category, item.rowIndex, item.name),
-                  },
-                ]
-              );
-            }}
-          />
-        ))}
-
-        {filteredItems.length === 0 && (
-          <View style={styles.emptyContainer}>
-            <Ionicons name="nutrition-outline" size={48} color={Colors.textMuted} />
-            <Text style={styles.emptyTitle}>No items found</Text>
-            <Text style={styles.emptySubtitle}>
-              {searchQuery
-                ? `No items matching "${searchQuery}" in ${selectedCategory}.`
-                : `No items in ${selectedCategory} yet.`}
-            </Text>
-            {!capacity.isFull && (
-              <TouchableOpacity
-                style={styles.emptyAddBtn}
-                onPress={() => onAddItem(selectedCategory)}
+      {/* Inventory category pages */}
+      {categories.length > 0 ? (
+        <PagerView
+          key={pagerKey}
+          ref={pager}
+          style={styles.listViewport}
+          initialPage={activeIndex}
+          pageMargin={PAGE_MARGIN}
+          offscreenPageLimit={1}
+          overScrollMode="never"
+          scrollEnabled={categories.length > 1}
+          onPageSelected={handleNativeSelection}
+          onPageScrollStateChanged={handleNativeScrollState}
+        >
+          {categories.map((category, index) => {
+            const isSelected = index === activeIndex;
+            return (
+              <View
+                key={category}
+                collapsable={false}
+                style={styles.categoryPage}
+                accessibilityElementsHidden={!isSelected}
+                importantForAccessibility={isSelected ? 'auto' : 'no-hide-descendants'}
               >
-                <Ionicons name="add" size={16} color={Colors.textLight} />
-                <Text style={styles.emptyAddBtnText}>Add First Item</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        )}
-      </ScrollView>
+                {renderCategory(category, isSelected)}
+              </View>
+            );
+          })}
+        </PagerView>
+      ) : <View style={styles.listViewport} />}
 
       {/* Quick Edit Exact Number Modal */}
       <QuickEditStockModal
@@ -251,6 +457,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       {!capacity.isFull && (
         <TouchableOpacity
           style={styles.fab}
+          accessibilityRole="button"
+          accessibilityLabel={`Add item in ${selectedCategory}`}
           onPress={() => onAddItem(selectedCategory)}
           activeOpacity={0.8}
         >
@@ -350,6 +558,9 @@ const styles = StyleSheet.create({
     marginVertical: Spacing.sm,
   },
   filterPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     paddingHorizontal: 12,
     paddingVertical: 4,
     borderRadius: BorderRadius.full,
@@ -370,8 +581,12 @@ const styles = StyleSheet.create({
     color: Colors.textLight,
     fontWeight: Typography.fontWeights.bold,
   },
+  listViewport: { flex: 1 },
+  categoryPage: { width: '100%', height: '100%' },
+  pageList: { flex: 1 },
   listContent: {
-    padding: Spacing.lg,
+    paddingTop: Spacing.lg,
+    paddingHorizontal: Spacing.lg,
     paddingBottom: 80,
   },
   emptyContainer: {

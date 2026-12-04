@@ -1,16 +1,38 @@
+# Dependencies and build output
 node_modules/
 .expo/
 dist/
-/android
-/ios
-npm-debug.*
+web-build/
+coverage/
+.gradle/
+*.tsbuildinfo
+*.apk
+*.aab
+
+# Expo-generated native projects
+/android/
+/ios/
+
+# Local secrets and signing material
+.env
+.env.*
+!.env.example
+credentials.json
+.clasprc.json
+service-account*.json
+*.keystore
 *.jks
 *.p8
 *.p12
+*.pem
 *.key
 *.mobileprovision
-*.orig.*
-web-build/
-.env
-.env.local
+
+# Editor, operating system, and temporary files
+.idea/
+.vscode/
 .DS_Store
+Thumbs.db
+*.log
+npm-debug.*
+*.orig.*

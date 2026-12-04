@@ -1,112 +1,52 @@
 # Home Kitchen Inventory Mobile App (Google Sheets Sync)
 
-A clean, mobile-first cross-platform application built with **React Native (Expo + TypeScript)** that dynamically connects to any user-provided shared Google Sheet for tracking home kitchen food supplies. It allows family members to rapidly check inventory, perform 1-tap stock updates with smart steppers, receive low-stock & overstock alerts, and auto-sync grocery shopping lists.
+An Android and iOS app built with React Native, Expo, and TypeScript. Household members can check stock, adjust quantities, and see what needs restocking. The app syncs with a shared Google Sheets kitchen workbook.
 
 ---
 
-## Key Features & Spreadsheet Schema Guarantees
+## Connect a shared kitchen workbook
 
-1. **No Hardcoded Links**:
-   - Paste any Google Sheet URL or raw Spreadsheet ID directly in-app.
-   - Automatically extracts the spreadsheet ID via regex (`/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/`).
-   - Verifies existence of the `Dashboard` tab and checks for Editor access before saving.
-   - Switch between multiple saved sheets (e.g. *Home Kitchen*, *Vacation Home*).
-   - Copy & share sheet links with family members in one tap.
+The app expects a workbook with a `Dashboard` tab, category tabs, and a `Category Template` tab for adding categories. Use an existing kitchen workbook with this layout.
 
-2. **Strict Formula & Structure Protection**:
-   - **Dashboard Tab**:
-     - KPIs synced from `Dashboard!B20:E20` (Total Tracked, Optimal, Below Min, Above Max).
-     - Category Health table in `Dashboard!A10:H19` (Rows 17:19 reserved for new category expansion slots).
-     - Low Stock Restock list in `Dashboard!A45:H56`.
-     - Columns `J:K` (hidden helper formulas) are strictly protected and never touched.
-   - **Category Tabs** (`Spices`, `Vegetables`, `Fruits`, `Grains`, `Dairy`, `Canned Goods`, `Other` + custom):
-     - Headers in Row 6.
-     - Editable items in `A7:E18` (Item Name, Unit, Max Limit, Min Limit, Current Available Stock).
-     - Formula columns `F7:I18` (Stock Status, Restock/Excess Qty, % of Max Stock, LowIdx) and Row 19 summary row are **READ-ONLY** and preserved.
-     - Fast 1-tap stock updates write strictly to Column E (`{Category}!E{RowIndex}`).
-   - **Add Category**:
-     - Uses Google Sheets API `duplicateSheet` batchUpdate to duplicate the `Category Template` tab, renames it, and links the tab name to the next empty row in `Dashboard!A10:A19`.
+| Range | Contents |
+| --- | --- |
+| `Dashboard!A10:H19` | Category names and summary cells, with up to 10 categories |
+| `Dashboard!B20:E20` | Total tracked, optimal, below minimum, and above maximum |
+| `Dashboard!A45:H56` | Workbook restock formulas |
+| Category `A7:E18` | Name, unit, maximum, minimum, and available stock, with 12 item rows per category |
+| Category `F7:I18` and row 19 | Existing formulas and category totals |
 
-3. **Smart Stepper & Mobile UX**:
-   - Adaptive step sizes:
-     - `0.5` for `kg`, `L`, `dozen`
-     - `50` for `g`, `ml`
-     - `1` for `pcs`, `packs`, `cans`, `jars`, `bottles`, `bunches`, `loaves`, or custom text
-   - Tap any number to type exact values in a modal dialog.
-   - Optimistic UI updates with instant local feedback and background sync.
+### Set up the connection as the spreadsheet owner
 
-4. **Notifications & Offline Resilience**:
-   - Instant local notification when any stock drops below its Minimum Limit or exceeds its Maximum Limit.
-   - Configurable Daily Restock Digest (default 9:00 AM) checking low items in the background.
-   - Full offline snapshot cached in `AsyncStorage` with queued offline mutations.
-   - Built-in **Demo Mode** for immediate evaluation without requiring Google Cloud credentials upfront.
+1. Keep the workbook's general sharing access **Restricted**. In the workbook, open **Extensions**, then **Apps Script**.
+2. Replace `Code.gs` with [apps-script/Code.gs](apps-script/Code.gs). Add an HTML file named `Connection` and paste [apps-script/Connection.html](apps-script/Connection.html).
+3. In Apps Script **Project Settings**, enable **Show "appsscript.json" manifest file in editor**, then copy [apps-script/appsscript.json](apps-script/appsscript.json) into the manifest. This enables the advanced Sheets service. If you use an explicitly linked standard Google Cloud project, enable the Google Sheets API for that project.
+4. Deploy as a **Web app**, with **Execute as** set to **Me** and **Who has access** set to **Anyone**. Authorize with the workbook owner's account and copy the web app URL ending in `/exec`. The deployment requires an account that permits this web app access setting.
+5. Reload the workbook and choose **Manage connection** from the **Kitchen Inventory** menu. Paste the deployment URL and generate a private link. Share the entire link, including the part after `#`, with trusted household members. The link grants app access to read and edit that workbook's inventory.
+6. In the mobile app, paste the full link and select **Connect**. The first connection downloads the workbook. To rotate or revoke access, use **Manage connection** in the sheet. To replace a link on a phone, open **Settings** and select **Change Connection**.
 
----
+If you used the previous webhook or Google sign-in setup, connect again with a private link. For an existing public webhook, update the deployment to the new script version or archive the old deployment if you create a replacement. Check for any additional old deployments and archive those too.
 
-## Step-by-Step Setup Guide
+### Enable purchase history on an existing connection
 
-### 1. Prerequisites
-- **Node.js** (v18 or higher recommended; v24 supported)
-- **npm** or **yarn**
-- **Expo Go** app on your iOS or Android phone (or simulator/emulator)
+Replace the existing script's `Code.gs` with the [updated Code.gs](apps-script/Code.gs). In **Deploy**, select **Manage deployments**, edit the current web app deployment, select **New version**, and deploy. This keeps your private connection link valid. Then reopen Kitchen Inventory or pull to refresh.
 
-### 2. Install Dependencies
-```bash
-npm install
-```
+Open an item's editor and scroll to **Price history**. Choose **Record purchase**, enter the purchase date, quantity bought, buying unit, total price paid, and store or place, then save. The date defaults to today and accepts `YYYY-MM-DD`. The buying unit starts with the inventory unit, and you can change it. For example, track stock in pieces and record a purchase in kilograms. Tap **Edit** on a purchase to correct its details, including its buying unit. Tap its wastebasket and confirm to remove it from the history.
 
-### 3. Create Google Cloud Project & Enable Google Sheets API
-1. Visit the [Google Cloud Console](https://console.cloud.google.com/).
-2. Click the project dropdown at the top and click **New Project** (e.g. `Kitchen Inventory App`).
-3. In the sidebar, go to **APIs & Services** > **Library**.
-4. Search for **Google Sheets API** and click **Enable**.
-5. (Optional but recommended) Search for **Google Drive API** and click **Enable** (used to verify Editor permissions).
+Each entry shows its price per buying unit. For example, 1,000 paid for 5 L is 200 per L. The inventory card shows the latest purchase and its price per buying unit. The history calculates a separate quantity-weighted average for each buying unit. A purchase entry tracks spending while the stock controls manage the quantity on hand.
 
-### 4. Configure OAuth Consent Screen & Credentials
-1. Go to **APIs & Services** > **OAuth consent screen**.
-2. Select **External** and click **Create**.
-3. Fill in:
-   - App name: `Kitchen Inventory`
-   - User support email: your email
-   - Developer contact email: your email
-4. In **Scopes**, click **Add or Remove Scopes** and add:
-   - `https://www.googleapis.com/auth/spreadsheets`
-   - `openid`, `email`, `profile`
-5. In **Test Users**, add your Google email address and any family member Google accounts who will use the app.
-6. Go to **APIs & Services** > **Credentials** > **Create Credentials** > **OAuth client ID**:
-   - **Web application**:
-     - Name: `Kitchen Inventory Web / Expo AuthSession`
-     - Authorized redirect URIs:
-       - `https://auth.expo.io/@your-expo-username/kitchen-inventory`
-       - `kitcheninventory://oauthredirect`
-       - `http://localhost:8081`
-   - Copy the generated **Client ID**.
+The first synced purchase creates a **Purchase History** tab in the same workbook. Purchase entries wait in the device's sync queue when offline. If a separate tab in your workbook already uses that name, rename the existing tab before recording a purchase. When you delete an item in the app, its historical purchases remain in the sheet for reference.
 
-### 5. Configure Environment Variables
-Copy `.env.example` to `.env`:
-```bash
-cp .env.example .env
-```
-Fill in your Google OAuth Client ID:
-```env
-EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID=your-google-web-client-id.apps.googleusercontent.com
-```
+### Edits, retries, and conflicts
 
-### 6. Launch the App via Expo
-Start the development server:
-```bash
-npm start
-```
-- Press `a` to run on Android emulator.
-- Press `i` to run on iOS simulator.
-- Press `w` to open in your web browser.
-- Or scan the QR code with the **Expo Go** app on your physical mobile phone.
+- After the first download, the app opens its saved inventory offline. Edits are written to the device immediately and show **Changes saved on this device** while the app waits to sync. Sync retries while the app is open and when it returns to the foreground. Pending edits survive restarts.
+- If the workbook changed after this device downloaded it, sync pauses and keeps your local edits. Use **Copy Local Edits** to copy the inventory and pending changes as JSON. **Use Shared Sheet** archives your local edits and loads the latest workbook. **Copy Archived Local Edits** in Settings retrieves the archived copy so you can reapply changes as needed.
+- Edits made through the app are checked and committed together under a server-side lock. Google Sheets edits already visible at the start of a save trigger a conflict. For consistent handling when people are editing at the same time, make stock changes through the app. A direct edit in the Sheets interface can bypass the app's lock.
+- The script adds a hidden sync receipts tab for safe retries. Leave this tab intact. The app writes stock to column `E`, edits or clears item data in `A:E`, and links new category tabs in `Dashboard!A10:A19`.
 
-### 7. Connect Your Kitchen Google Sheet in App
-1. When the app launches, sign in with your Google account (or tap **Explore in Demo Mode** to test immediately with built-in mock data).
-2. Paste your shared Google Sheet URL (e.g. `https://docs.google.com/spreadsheets/d/.../edit`) or raw Spreadsheet ID.
-3. Tap **Verify & Connect Sheet**.
-4. The app verifies the `Dashboard` tab, validates permissions, extracts the sheet title, and navigates directly to your live inventory!
+### Run the mobile app
+
+Install dependencies with `npm install`, then run `npm start` to launch Expo. Use **Android** or **iOS** to try the app on a device. **Explore in Demo Mode** opens the built-in inventory without a Google Sheet.
 
 ---
 
@@ -153,69 +93,14 @@ The native Android project has been generated in `android/`:
 
 ---
 
-## Running Unit Tests & Type-Checking
+## Verification
 
-Run all unit tests (URL parser, row mapper, stock status calculations, and smart steppers):
 ```bash
-npm test
-```
-*Result: 33 tests passing across 4 test suites with 100% assertions satisfied.*
-
-Run TypeScript compiler check (zero errors):
-```bash
+npm test -- --runInBand
 npm run type-check
+node --test apps-script/server.test.mjs
 ```
 
----
+To verify a deployment, connect two devices to a private test workbook. Save an offline stock adjustment, close and reopen the app, then reconnect and confirm the adjustment appears once. Edit the same starting inventory on both devices and confirm the second device keeps its local changes when the shared revision advances. Revoke the connection link and verify that the existing devices lose access to shared updates while retaining their saved copies.
 
-## Project Structure
-
-```
-Stock list/
-├── __tests__/                     # Unit test suites
-│   ├── sheetUrlParser.test.ts     # URL regex & ID extraction tests
-│   ├── statusCalculator.test.ts   # Stock status, restock qty & health tests
-│   ├── rowMapper.test.ts          # Schema rows 7-18, KPIs & dashboard parser tests
-│   └── smartStepper.test.ts       # Adaptive step size & float precision tests
-├── assets/                        # App icons and splash assets
-├── components/                    # Reusable mobile UI components
-│   ├── Header.tsx                 # Top bar with sheet label, sync status & settings
-│   ├── KpiCard.tsx                # Dashboard KPI summary cards
-│   ├── CategoryHealthCard.tsx     # Category health summary with status badges
-│   ├── ItemStockCard.tsx          # Item card with steppers & progress bar
-│   ├── ProgressBar.tsx            # Min/Max stock level bar
-│   ├── QuickEditStockModal.tsx    # Tap-number exact numeric input modal
-│   └── StatusBadge.tsx            # Color-coded status badges (Optimal, Low, Over)
-├── constants/
-│   ├── mockData.ts                # Initial mock spreadsheet data matching exact schema
-│   ├── theme.ts                   # Sage green color palette & typography
-│   └── units.ts                   # Standard kitchen measurement units & step sizes
-├── modals/
-│   ├── AddCategoryModal.tsx       # Duplicate Category Template tab flow
-│   └── AddEditItemModal.tsx       # Add/Edit item (Cols A:E write-back)
-├── screens/
-│   ├── ConnectSheetScreen.tsx     # Onboarding & dynamic sheet link setup
-│   ├── DashboardScreen.tsx        # KPI overview & category health list
-│   ├── InventoryScreen.tsx        # Category tabs, search, filters & quick steppers
-│   ├── ShoppingListScreen.tsx     # Below Min checklist & Mark Restocked flow
-│   └── SettingsScreen.tsx         # Sheet switcher, link sharing & notifications
-├── services/
-│   ├── auth.ts                    # Google OAuth 2.0 AuthSession & Demo Mode
-│   ├── googleSheets.ts            # Dynamic Google Sheets API service
-│   ├── notifications.ts           # Expo notifications & background fetch task
-│   └── storage.ts                 # AsyncStorage offline snapshot & queued mutations
-├── types/
-│   └── index.ts                   # Core TypeScript data contracts
-├── utils/
-│   ├── rowMapper.ts               # Spreadsheet schema mapping & capacity calculations
-│   ├── sheetUrlParser.ts          # Regex parser for Google Sheets links
-│   ├── smartStepper.ts            # Unit-aware stepper logic & precision
-│   └── statusCalculator.ts        # Status formulas & restock math
-├── App.tsx                        # Main application container & bottom tab bar
-├── app.json                       # Expo configuration
-├── babel.config.js                # Babel configuration
-├── jest.config.js                 # Jest unit testing configuration
-├── package.json                   # Dependencies and scripts
-├── tsconfig.json                  # TypeScript configuration
-└── SETUP.md                       # Comprehensive setup guide
-```
+Record a backdated purchase using a different buying unit from the item's inventory unit. Confirm its date and price per buying unit. Edit the purchase, refresh the second device, and verify that both devices and the workbook show the corrected entry. Delete the entry in the app, refresh the second device, and confirm that the purchase disappears from both devices and the workbook.

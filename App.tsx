@@ -12,6 +12,8 @@ import {
 } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar as ExpoStatusBar } from 'expo-status-bar';
+import * as Clipboard from 'expo-clipboard';
+import { randomUUID } from 'expo-crypto';
 import { Colors, Typography, BorderRadius, Spacing } from './constants/theme';
 import {
   CategorySummary,
@@ -19,10 +21,12 @@ import {
   DashboardKPIs,
   InventoryItem,
   LowStockItem,
+  StockPurchase,
   UserAccount,
   UserSettings,
 } from './types';
 import { Header } from './components/Header';
+import type { PurchaseDetails } from './components/PurchaseHistory';
 import { DashboardScreen } from './screens/DashboardScreen';
 import { InventoryScreen } from './screens/InventoryScreen';
 import { ShoppingListScreen } from './screens/ShoppingListScreen';
@@ -40,19 +44,60 @@ import {
   INITIAL_MOCK_KPIS,
   INITIAL_MOCK_LOW_STOCK,
 } from './constants/mockData';
-import {
-  calculatePercentOfMax,
-  calculateRestockQty,
-  calculateStockStatus,
-} from './utils/statusCalculator';
-import {
-  haveSheetSnapshotsChanged,
-  recomputeDerivedSummaries,
-  SheetSnapshotData,
-} from './utils/syncConflict';
+import { StockOperation, StockSync, StockSyncState } from './services/stockSync';
+import { findNextCategoryRow, getCategoryCapacity } from './utils/rowMapper';
+import { applyStockOperations } from './utils/stockMutations';
+import { recomputeDerivedSummaries, SheetSnapshotData } from './utils/syncConflict';
 import { Ionicons } from '@expo/vector-icons';
 
 type Tab = 'dashboard' | 'inventory' | 'shopping' | 'settings';
+type ItemDetails = Pick<InventoryItem, 'name' | 'unit' | 'maxLimit' | 'minLimit' | 'currentStock'>;
+const MAX_STOCK_VALUE = 999999999999999;
+const NO_PURCHASES: readonly StockPurchase[] = [];
+
+function normalizeStockValue(value: number): number {
+  if (!Number.isFinite(value) || value < 0 || value > MAX_STOCK_VALUE) {
+    throw new Error('Enter a non-negative quantity within the spreadsheet range.');
+  }
+  return Number(value.toPrecision(15));
+}
+
+function normalizePurchaseDetails(details: PurchaseDetails): PurchaseDetails {
+  const { purchasedAt } = details;
+  const date = new Date(purchasedAt);
+  if (!Number.isFinite(date.getTime()) || date.toISOString() !== purchasedAt) {
+    throw new Error('Enter a valid purchase date.');
+  }
+  const quantity = normalizeStockValue(details.quantity);
+  const price = normalizeStockValue(details.price);
+  const place = details.place.trim();
+  const unit = details.unit.trim();
+  if (quantity <= 0) throw new Error('Enter a quantity greater than zero.');
+  if (!place || place.length > 200 || /[\x00-\x1f\x7f]/.test(place)) {
+    throw new Error('Enter a store or place using up to 200 characters.');
+  }
+  if (!unit || unit.length > 200 || /[\x00-\x1f\x7f]/.test(unit)) {
+    throw new Error('Enter a buying unit using up to 200 characters.');
+  }
+  return { purchasedAt, quantity, price, place, unit };
+}
+
+function findUnchangedPurchase(base: SheetSnapshotData, expected: StockPurchase): StockPurchase {
+  const current = base.purchases?.find(purchase => purchase.id === expected.id);
+  if (!current || current.rowIndex <= 0 ||
+      current.category !== expected.category || current.rowIndex !== expected.rowIndex ||
+      current.purchasedAt !== expected.purchasedAt || current.quantity !== expected.quantity ||
+      current.price !== expected.price || current.place !== expected.place || current.unit !== expected.unit) {
+    throw new Error('This purchase has changed. Reopen its history before trying again.');
+  }
+  return current;
+}
+
+function sameItemDetails(item: InventoryItem, expected: ItemDetails): boolean {
+  return item.name === expected.name && item.unit === expected.unit &&
+    item.maxLimit === expected.maxLimit && item.minLimit === expected.minLimit &&
+    item.currentStock === expected.currentStock;
+}
 
 const EMPTY_KPIS: DashboardKPIs = {
   totalItems: 0,
@@ -85,183 +130,133 @@ export default function App() {
   const [categories, setCategories] = useState<CategorySummary[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('Spices');
   const [itemsByCategory, setItemsByCategory] = useState<Record<string, InventoryItem[]>>({});
+  const [purchases, setPurchases] = useState<readonly StockPurchase[]>(NO_PURCHASES);
+  const [purchaseUpgradeRequired, setPurchaseUpgradeRequired] = useState(false);
   const [lowStockItems, setLowStockItems] = useState<LowStockItem[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isMutating, setIsMutating] = useState(false);
-  const [lastSyncedTime, setLastSyncedTime] = useState<string>('');
+  const [lastSyncedTime, setLastSyncedTime] = useState('');
+  const [syncState, setSyncState] = useState<StockSyncState | null>(null);
+  const [connectionIssue, setConnectionIssue] = useState('');
+  const [hasRecovery, setHasRecovery] = useState(false);
 
   // Modals
   const [addItemModalVisible, setAddItemModalVisible] = useState(false);
   const [addCategoryModalVisible, setAddCategoryModalVisible] = useState(false);
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
 
-  // Synchronous refs to avoid stale React state on startup, connect, foreground resume & pre-write conflict checks
-  const activeSheetRef = useRef<ConnectedSheet | null>(null);
+  // Keep asynchronous results scoped to the active connection.
   const baselineSnapshotRef = useRef<SheetSnapshotData | null>(null);
   const isDemoModeRef = useRef<boolean>(false);
-  const syncLockRef = useRef<boolean>(false);
+  const syncLockRef = useRef(false);
+  const stockSyncRef = useRef<StockSync | null>(null);
+  const remoteSyncRef = useRef<{ sync: StockSync; task: Promise<void> } | null>(null);
   const selectedCategoryRef = useRef<string>('Spices');
-  const modalsOpenRef = useRef<boolean>(false);
   const appStateRef = useRef<AppStateStatus>(AppState.currentState);
 
   useEffect(() => {
     selectedCategoryRef.current = selectedCategory;
   }, [selectedCategory]);
 
-  useEffect(() => {
-    modalsOpenRef.current =
-      addItemModalVisible || addCategoryModalVisible || showConnectModal;
-  }, [addItemModalVisible, addCategoryModalVisible, showConnectModal]);
-
-  const applySnapshotState = async (
-    snapshot: SheetSnapshotData,
-    options?: { syncedLabel?: string; persist?: boolean }
-  ) => {
+  const applySnapshotState = (snapshot: SheetSnapshotData) => {
     baselineSnapshotRef.current = snapshot;
     setKpis(snapshot.kpis);
     setCategories(snapshot.categories);
-    setLowStockItems(snapshot.lowStock);
     setItemsByCategory(snapshot.itemsByCategory);
-
-    if (
-      snapshot.categories.length > 0 &&
-      !snapshot.categories.some(c => c.category === selectedCategoryRef.current)
-    ) {
-      const firstCat = snapshot.categories[0].category;
-      selectedCategoryRef.current = firstCat;
-      setSelectedCategory(firstCat);
-    }
-
-    const nowLabel =
-      options?.syncedLabel ||
-      new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    setLastSyncedTime(nowLabel);
-
-    if (options?.persist !== false) {
-      await StorageService.saveSnapshot(
-        snapshot.kpis,
-        snapshot.categories,
-        snapshot.itemsByCategory,
-        snapshot.lowStock,
-        snapshot.sheetId
-      );
+    setPurchases(snapshot.purchases ?? NO_PURCHASES);
+    setPurchaseUpgradeRequired(snapshot.purchaseHistorySupported === false);
+    setLowStockItems(recomputeDerivedSummaries(snapshot.categories, snapshot.itemsByCategory).lowStock);
+    if (snapshot.categories.length > 0 &&
+        !snapshot.categories.some(category => category.category === selectedCategoryRef.current)) {
+      const firstCategory = snapshot.categories[0].category;
+      selectedCategoryRef.current = firstCategory;
+      setSelectedCategory(firstCategory);
     }
   };
 
-  /**
-   * Downloads the full spreadsheet (Dashboard + all category tabs) to local state & baseline.
-   * Uses the explicit targetSheet parameter so it never reads stale closure state.
-   */
-  const downloadSheetToLocal = async (
-    targetSheet: ConnectedSheet,
-    options?: { isPullRefresh?: boolean; silentError?: boolean }
-  ): Promise<boolean> => {
-    if (options?.isPullRefresh) {
-      setIsRefreshing(true);
+  const applySyncState = (sync: StockSync, state: StockSyncState) => {
+    if (stockSyncRef.current !== sync) return;
+    applySnapshotState(state.snapshot);
+    setSyncState(state);
+    setConnectionIssue('');
+    if (state.pending.length === 0) {
+      setLastSyncedTime(new Date(state.snapshot.downloadedAt).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      }));
+    }
+  };
+
+  const syncWithSheet = (sync: StockSync, manual = false): Promise<void> => {
+    if (remoteSyncRef.current?.sync === sync) return remoteSyncRef.current.task;
+    if (manual) setIsRefreshing(true);
+    const task = (async () => {
+      try {
+        const cached = await sync.getState();
+        if (cached?.pending.length) {
+          await sync.flush();
+        } else {
+          await sync.refresh();
+        }
+        const latest = await sync.getState();
+        if (latest) applySyncState(sync, latest);
+      } catch (error: any) {
+        if (stockSyncRef.current !== sync) return;
+        const message = error?.message || 'The kitchen sheet could not be reached.';
+        setConnectionIssue(message);
+        if (manual) Alert.alert('Sync Failed', message);
+      } finally {
+        if (remoteSyncRef.current?.sync === sync) remoteSyncRef.current = null;
+        if (manual && stockSyncRef.current === sync) setIsRefreshing(false);
+      }
+    })();
+    remoteSyncRef.current = { sync, task };
+    return task;
+  };
+
+  const resetConnectionView = () => {
+    stockSyncRef.current = null;
+    baselineSnapshotRef.current = null;
+    setSyncState(null);
+    setHasRecovery(false);
+    setConnectionIssue('');
+    setLastSyncedTime('');
+    setIsRefreshing(false);
+    setKpis(EMPTY_KPIS);
+    setCategories([]);
+    setItemsByCategory({});
+    setPurchases(NO_PURCHASES);
+    setPurchaseUpgradeRequired(false);
+    setLowStockItems([]);
+  };
+
+  const openSheet = async (sheet: ConnectedSheet) => {
+    resetConnectionView();
+    setActiveSheet(sheet);
+    setShowConnectModal(!sheet.secureSync);
+    if (!sheet.secureSync) return;
+
+    const sync = new StockSync(sheet.id, {
+      read: () => sheetsService.readStockSnapshot(sheet),
+      commit: request => sheetsService.commitStockOperations(
+        sheet, request.revision, request.requestId, request.operations
+      ),
+    });
+    stockSyncRef.current = sync;
+    const [cached, recovery] = await Promise.all([sync.getState(), sync.getRecovery()]);
+    if (stockSyncRef.current !== sync) return;
+    setHasRecovery(Boolean(recovery));
+    if (cached) {
+      applySyncState(sync, cached);
+      void syncWithSheet(sync);
     } else {
-      setIsMutating(true);
-    }
-
-    try {
-      const knownCats =
-        baselineSnapshotRef.current?.sheetId === targetSheet.id
-          ? baselineSnapshotRef.current.categories.map(c => c.category)
-          : undefined;
-
-      const downloaded = await sheetsService.fetchFullSheetData(
-        targetSheet.id,
-        targetSheet.scriptUrl,
-        knownCats
-      );
-
-      const snapshot: SheetSnapshotData = {
-        sheetId: targetSheet.id,
-        kpis: downloaded.kpis,
-        categories: downloaded.categories,
-        itemsByCategory: downloaded.itemsByCategory,
-        lowStock: downloaded.lowStock,
-        downloadedAt: Date.now(),
-      };
-
-      await applySnapshotState(snapshot);
-      return true;
-    } catch (err: any) {
-      console.warn('Failed to download Google Sheet to local:', err);
-      const cached = await StorageService.getSnapshot(targetSheet.id);
-      if (
-        !baselineSnapshotRef.current &&
-        (cached.categories.length > 0 || Object.keys(cached.itemsByCategory).length > 0)
-      ) {
-        const cachedSnapshot: SheetSnapshotData = {
-          sheetId: targetSheet.id,
-          kpis: cached.kpis,
-          categories: cached.categories,
-          itemsByCategory: cached.itemsByCategory,
-          lowStock: cached.lowStock,
-          downloadedAt: Date.now(),
-        };
-        await applySnapshotState(cachedSnapshot, { syncedLabel: 'Offline cache', persist: false });
-      }
-      if (!options?.silentError) {
-        Alert.alert(
-          'Sync Error',
-          err?.message || 'Could not download latest data from Google Sheet.'
-        );
-      }
-      return false;
-    } finally {
-      if (options?.isPullRefresh) {
-        setIsRefreshing(false);
-      } else {
-        setIsMutating(false);
-      }
+      await syncWithSheet(sync);
     }
   };
 
-  /**
-   * Before syncing any change to Google Sheet, downloads the live Google Sheet state
-   * and verifies that it matches our downloaded local baseline.
-   * If Google Sheet changed remotely, discards the local change, updates local state, and shows a popup.
-   */
-  const verifySheetMatchesBaselineBeforeWrite = async (
-    targetSheet: ConnectedSheet
-  ): Promise<{ canProceed: boolean; networkError?: string }> => {
-    try {
-      const baseline = baselineSnapshotRef.current;
-      const knownCats = baseline?.categories.map(c => c.category);
-      const liveData = await sheetsService.fetchFullSheetData(
-        targetSheet.id,
-        targetSheet.scriptUrl,
-        knownCats
-      );
-
-      const conflict = haveSheetSnapshotsChanged(baseline, liveData);
-      if (conflict.changed) {
-        const latestSnapshot: SheetSnapshotData = {
-          sheetId: targetSheet.id,
-          kpis: liveData.kpis,
-          categories: liveData.categories,
-          itemsByCategory: liveData.itemsByCategory,
-          lowStock: liveData.lowStock,
-          downloadedAt: Date.now(),
-        };
-        await applySnapshotState(latestSnapshot);
-
-        Alert.alert(
-          'Change Discarded',
-          'We discarded your change due to Google Sheet changed. Latest data from Google Sheet has been downloaded.',
-          [{ text: 'OK' }]
-        );
-        return { canProceed: false };
-      }
-
-      return { canProceed: true };
-    } catch (err: any) {
-      return {
-        canProceed: false,
-        networkError: err?.message || 'Unable to verify Google Sheet before saving.',
-      };
-    }
+  const refreshActiveSheet = () => {
+    const sync = stockSyncRef.current;
+    if (sync) void syncWithSheet(sync, true);
   };
 
   const loadDemoData = async () => {
@@ -273,8 +268,11 @@ export default function App() {
       lastSynced: 'Just now',
       isEditor: true,
     };
+    resetConnectionView();
     isDemoModeRef.current = true;
-    activeSheetRef.current = demoSheet;
+    await StorageService.setActiveSheetId(null);
+    const settings = await StorageService.saveUserSettings({ activeSheetId: null, isDemoMode: true });
+    setUserSettings(settings);
     setActiveSheet(demoSheet);
     setShowConnectModal(false);
 
@@ -286,7 +284,8 @@ export default function App() {
       lowStock: INITIAL_MOCK_LOW_STOCK,
       downloadedAt: Date.now(),
     };
-    await applySnapshotState(demoSnapshot, { syncedLabel: 'Just now (Demo)', persist: false });
+    applySnapshotState(demoSnapshot);
+    setLastSyncedTime('Demo');
   };
 
   // App initialization (Cold launch: download full sheet data to local)
@@ -307,9 +306,7 @@ export default function App() {
         if (activeId) {
           const found = sheets.find(s => s.id === activeId);
           if (found) {
-            activeSheetRef.current = found;
-            setActiveSheet(found);
-            await downloadSheetToLocal(found, { silentError: true });
+            await openSheet(found);
           } else if (settings.isDemoMode) {
             await loadDemoData();
           } else {
@@ -336,80 +333,78 @@ export default function App() {
     setupApp();
   }, []);
 
-  // Download fresh data to local each time the app returns to foreground
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {
-      const prevState = appStateRef.current;
+      const previousState = appStateRef.current;
       appStateRef.current = nextState;
-
-      if (
-        (prevState === 'background' || prevState === 'inactive') &&
-        nextState === 'active'
-      ) {
-        const currentSheet = activeSheetRef.current;
-        if (
-          currentSheet &&
-          !isDemoModeRef.current &&
-          !syncLockRef.current &&
-          !modalsOpenRef.current
-        ) {
-          downloadSheetToLocal(currentSheet, { silentError: true });
-        }
+      const sync = stockSyncRef.current;
+      if (nextState === 'active' && previousState !== 'active' && sync) {
+        void syncWithSheet(sync);
       }
     });
-
     return () => subscription.remove();
   }, []);
 
-  // Switch active category tab
-  const handleSelectCategory = async (catName: string) => {
-    selectedCategoryRef.current = catName;
-    setSelectedCategory(catName);
-    setActiveTab('inventory');
+  useEffect(() => {
+    if (!syncState?.pending.length || syncState.conflict ||
+        (syncState.error && syncState.retryAt === null)) return;
+    const timer = setTimeout(() => {
+      const sync = stockSyncRef.current;
+      if (sync && appStateRef.current === 'active') void syncWithSheet(sync);
+    }, Math.max(1000, (syncState.retryAt ?? Date.now()) - Date.now()));
+    return () => clearTimeout(timer);
+  }, [syncState]);
 
-    const currentSheet = activeSheetRef.current;
-    if (currentSheet && !isDemoModeRef.current && itemsByCategory[catName] === undefined) {
-      try {
-        const items = await sheetsService.fetchCategoryItems(
-          currentSheet.id,
-          catName,
-          currentSheet.scriptUrl
-        );
-        setItemsByCategory(prev => ({ ...prev, [catName]: items }));
-        if (baselineSnapshotRef.current) {
-          baselineSnapshotRef.current = {
-            ...baselineSnapshotRef.current,
-            itemsByCategory: {
-              ...baselineSnapshotRef.current.itemsByCategory,
-              [catName]: items,
-            },
-          };
-        }
-      } catch (e) {
-        console.warn('Failed to load items for category:', e);
+  const handleSelectCategory = (category: string) => {
+    selectedCategoryRef.current = category;
+    setSelectedCategory(category);
+    setActiveTab('inventory');
+  };
+
+  const openItemEditor = (item: InventoryItem) => {
+    setEditingItem(item);
+    setAddItemModalVisible(true);
+  };
+
+  const handleEditRestockItem = (item: LowStockItem) => {
+    const inventoryItem = baselineSnapshotRef.current?.itemsByCategory[item.category]
+      ?.find(candidate => candidate.rowIndex === item.sheetRowIndex);
+    if (!inventoryItem || !sameItemDetails(inventoryItem, item)) {
+      Alert.alert('Item Changed', 'The checklist has changed. Select the item again to edit it.');
+      return;
+    }
+    openItemEditor(inventoryItem);
+  };
+
+  const commitLocalEdits = async (
+    createOperations: (base: SheetSnapshotData) => readonly StockOperation[]
+  ) => {
+    if (syncLockRef.current) throw new Error('Another edit is being saved on this device.');
+    const sync = stockSyncRef.current;
+    const demo = isDemoModeRef.current;
+    if (!demo && !sync) throw new Error('Connect with a private kitchen link before editing.');
+
+    syncLockRef.current = true;
+    setIsMutating(true);
+    try {
+      const plan = (base: SheetSnapshotData) => {
+        const operations = createOperations(base);
+        return { operations, snapshot: operations.length ? applyStockOperations(base, operations) : base };
+      };
+      if (demo) {
+        const base = baselineSnapshotRef.current;
+        if (base) applySnapshotState(plan(base).snapshot);
+      } else if (sync) {
+        const state = await sync.enqueueEdit(plan);
+        applySyncState(sync, state);
+        if (!state.conflict && stockSyncRef.current === sync) void syncWithSheet(sync);
       }
+    } finally {
+      syncLockRef.current = false;
+      setIsMutating(false);
     }
   };
 
-  // Commits a local mutation to UI state, baseline ref, and persistent snapshot
-  const commitMutationToLocal = async (
-    sheetId: string,
-    nextItemsByCategory: Record<string, InventoryItem[]>,
-    nextCategoriesBase: CategorySummary[]
-  ) => {
-    const summaries = recomputeDerivedSummaries(nextCategoriesBase, nextItemsByCategory);
-    const updatedSnapshot: SheetSnapshotData = {
-      sheetId,
-      kpis: summaries.kpis,
-      categories: summaries.categories,
-      itemsByCategory: nextItemsByCategory,
-      lowStock: summaries.lowStock,
-      downloadedAt: Date.now(),
-    };
-    await applySnapshotState(updatedSnapshot, { persist: !isDemoModeRef.current });
-  };
-
-  // Update stock (Col E) with pre-write conflict check against Google Sheet
   const handleUpdateStock = async (
     category: string,
     rowIndex: number,
@@ -417,424 +412,206 @@ export default function App() {
     itemName: string,
     unit: string,
     minLimit: number,
-    maxLimit: number
+    maxLimit: number,
+    expectedStock?: number
   ) => {
-    const currentSheet = activeSheetRef.current;
-    if (!currentSheet || syncLockRef.current) return;
-
-    syncLockRef.current = true;
-    setIsMutating(true);
-    try {
-      if (!isDemoModeRef.current) {
-        const verification = await verifySheetMatchesBaselineBeforeWrite(currentSheet);
-        if (verification.networkError) {
-          Alert.alert(
-            'Sync Failed',
-            `${verification.networkError} Change was not saved to Google Sheet.`
-          );
-          return;
-        }
-        if (!verification.canProceed) {
-          return;
-        }
-
-        await sheetsService.updateCurrentStock(
-          currentSheet.id,
-          category,
-          rowIndex,
-          newStock,
-          currentSheet.scriptUrl
-        );
-      }
-
-      const base = baselineSnapshotRef.current;
-      const sourceItemsMap = base ? base.itemsByCategory : itemsByCategory;
-      const sourceCategories = base ? base.categories : categories;
-      const list = sourceItemsMap[category] || [];
-
-      const updatedList = list.map(it => {
-        if (it.rowIndex !== rowIndex) return it;
-        const nextStatus = calculateStockStatus(newStock, minLimit, maxLimit, itemName);
-        return {
-          ...it,
-          currentStock: newStock,
-          stockStatus: nextStatus,
-          restockQty: calculateRestockQty(newStock, minLimit, maxLimit),
-          percentOfMax: calculatePercentOfMax(newStock, maxLimit),
-        };
-      });
-
-      const nextItemsMap = { ...sourceItemsMap, [category]: updatedList };
-      await commitMutationToLocal(currentSheet.id, nextItemsMap, sourceCategories);
-
-      await NotificationService.checkAndTriggerInstantAlert(
-        itemName,
-        unit,
-        newStock,
-        minLimit,
-        maxLimit
-      );
-    } finally {
-      syncLockRef.current = false;
-      setIsMutating(false);
-    }
+    const stock = normalizeStockValue(newStock);
+    await commitLocalEdits(base => {
+      const item = base.itemsByCategory[category]?.find(value => value.rowIndex === rowIndex);
+      if (!item || !sameItemDetails(item, {
+        name: itemName, unit, minLimit, maxLimit, currentStock: expectedStock ?? item.currentStock,
+      })) throw new Error('This item has changed. Reopen it to update the stock.');
+      return [{ type: 'stock', category, rowIndex, newStock: stock }];
+    });
+    await NotificationService.checkAndTriggerInstantAlert(itemName, unit, stock, minLimit, maxLimit)
+      .catch(() => undefined);
   };
 
-  // Delete item (clears Cols A:E) with pre-write conflict check against Google Sheet
-  const handleDeleteItem = async (category: string, rowIndex: number, itemName: string) => {
-    const currentSheet = activeSheetRef.current;
-    if (!currentSheet || syncLockRef.current) return;
-
-    syncLockRef.current = true;
-    setIsMutating(true);
-    try {
-      if (!isDemoModeRef.current) {
-        const verification = await verifySheetMatchesBaselineBeforeWrite(currentSheet);
-        if (verification.networkError) {
-          throw new Error(verification.networkError);
-        }
-        if (!verification.canProceed) {
-          return;
-        }
-
-        await sheetsService.deleteItem(
-          currentSheet.id,
-          category,
-          rowIndex,
-          currentSheet.scriptUrl
-        );
+  const handleDeleteItem = async (expected: InventoryItem) => {
+    const { category, rowIndex } = expected;
+    await commitLocalEdits(base => {
+      if (!base.itemsByCategory[category]?.some(item => item.rowIndex === rowIndex && sameItemDetails(item, expected))) {
+        throw new Error('This item has changed. Reopen it before deleting.');
       }
-
-      const base = baselineSnapshotRef.current;
-      const sourceItemsMap = base ? base.itemsByCategory : itemsByCategory;
-      const sourceCategories = base ? base.categories : categories;
-      const list = sourceItemsMap[category] || [];
-
-      const nextItemsMap = {
-        ...sourceItemsMap,
-        [category]: list.filter(it => it.rowIndex !== rowIndex),
-      };
-      await commitMutationToLocal(currentSheet.id, nextItemsMap, sourceCategories);
-
-      Alert.alert(
-        'Item Deleted',
-        isDemoModeRef.current
-          ? `"${itemName}" was removed.`
-          : `"${itemName}" was removed from Google Sheet. All formulas preserved.`
-      );
-    } catch (err: any) {
-      Alert.alert('Delete Error', err?.message || 'Could not delete item from Google Sheet.');
-    } finally {
-      syncLockRef.current = false;
-      setIsMutating(false);
-    }
+      return [{ type: 'delete', category, rowIndex }];
+    });
   };
 
-  // Restock single item to its maxLimit
   const handleRestockItem = async (item: LowStockItem, newStock: number) => {
-    const catItems =
-      baselineSnapshotRef.current?.itemsByCategory[item.category] ||
-      itemsByCategory[item.category] ||
-      [];
-    const target = catItems.find(it => it.name === item.name);
-    const rowIndex = target?.rowIndex || item.sheetRowIndex || 7;
-
-    await handleUpdateStock(
-      item.category,
-      rowIndex,
-      newStock,
-      item.name,
-      item.unit,
-      item.minLimit,
-      item.maxLimit
-    );
-  };
-
-  // Restock all low items with single upfront pre-write conflict check
-  const handleRestockAll = async () => {
-    const currentSheet = activeSheetRef.current;
-    if (!currentSheet || syncLockRef.current || lowStockItems.length === 0) return;
-
-    syncLockRef.current = true;
-    setIsMutating(true);
+    if (item.sheetRowIndex === undefined) return;
     try {
-      if (!isDemoModeRef.current) {
-        const verification = await verifySheetMatchesBaselineBeforeWrite(currentSheet);
-        if (verification.networkError) {
-          Alert.alert('Sync Failed', verification.networkError);
-          return;
-        }
-        if (!verification.canProceed) {
-          return;
-        }
-      }
-
-      const base = baselineSnapshotRef.current;
-      const nextItemsMap = { ...(base ? base.itemsByCategory : itemsByCategory) };
-      const sourceCategories = base ? base.categories : categories;
-
-      for (const item of lowStockItems) {
-        const catList = [...(nextItemsMap[item.category] || [])];
-        const target = catList.find(it => it.name === item.name);
-        const rowIndex = target?.rowIndex || item.sheetRowIndex || 7;
-
-        if (!isDemoModeRef.current) {
-          await sheetsService.updateCurrentStock(
-            currentSheet.id,
-            item.category,
-            rowIndex,
-            item.maxLimit,
-            currentSheet.scriptUrl
-          );
-        }
-
-        nextItemsMap[item.category] = catList.map(it => {
-          if (it.rowIndex !== rowIndex) return it;
-          const nextStatus = calculateStockStatus(
-            item.maxLimit,
-            it.minLimit,
-            it.maxLimit,
-            it.name
-          );
-          return {
-            ...it,
-            currentStock: item.maxLimit,
-            stockStatus: nextStatus,
-            restockQty: calculateRestockQty(item.maxLimit, it.minLimit, it.maxLimit),
-            percentOfMax: calculatePercentOfMax(item.maxLimit, it.maxLimit),
-          };
-        });
-      }
-
-      await commitMutationToLocal(currentSheet.id, nextItemsMap, sourceCategories);
-      Alert.alert('Restocked!', 'All items updated to Maximum Stock limits in Google Sheets.');
-    } catch (err: any) {
-      Alert.alert('Restock Failed', err?.message || 'Could not restock all items.');
-    } finally {
-      syncLockRef.current = false;
-      setIsMutating(false);
-    }
-  };
-
-  // Add or Edit item with pre-write conflict check against Google Sheet
-  const handleSaveItem = async (data: {
-    name: string;
-    unit: string;
-    maxLimit: number;
-    minLimit: number;
-    currentStock: number;
-  }) => {
-    const currentSheet = activeSheetRef.current;
-    if (!currentSheet || syncLockRef.current) return;
-
-    syncLockRef.current = true;
-    setIsMutating(true);
-    try {
-      if (!isDemoModeRef.current) {
-        const verification = await verifySheetMatchesBaselineBeforeWrite(currentSheet);
-        if (verification.networkError) {
-          throw new Error(verification.networkError);
-        }
-        if (!verification.canProceed) {
-          setEditingItem(null);
-          return;
-        }
-      }
-
-      const base = baselineSnapshotRef.current;
-      const sourceItemsMap = base ? base.itemsByCategory : itemsByCategory;
-      const sourceCategories = base ? base.categories : categories;
-      const targetCategory = selectedCategoryRef.current;
-
-      if (editingItem) {
-        if (!isDemoModeRef.current) {
-          await sheetsService.updateItem(
-            currentSheet.id,
-            targetCategory,
-            editingItem.rowIndex,
-            data,
-            currentSheet.scriptUrl
-          );
-        }
-        const updatedList = (sourceItemsMap[targetCategory] || []).map(it => {
-          if (it.rowIndex !== editingItem.rowIndex) return it;
-          return {
-            ...it,
-            ...data,
-            stockStatus: calculateStockStatus(
-              data.currentStock,
-              data.minLimit,
-              data.maxLimit,
-              data.name
-            ),
-            restockQty: calculateRestockQty(data.currentStock, data.minLimit, data.maxLimit),
-            percentOfMax: calculatePercentOfMax(data.currentStock, data.maxLimit),
-          };
-        });
-        await commitMutationToLocal(
-          currentSheet.id,
-          { ...sourceItemsMap, [targetCategory]: updatedList },
-          sourceCategories
-        );
-        setEditingItem(null);
-      } else {
-        let newRowIndex = 7;
-        let capacityWarning: string | undefined;
-
-        if (!isDemoModeRef.current) {
-          const res = await sheetsService.addItem(
-            currentSheet.id,
-            targetCategory,
-            data,
-            currentSheet.scriptUrl
-          );
-          newRowIndex = res.rowIndex;
-          capacityWarning = res.capacityWarning;
-        } else {
-          const used = new Set((sourceItemsMap[targetCategory] || []).map(it => it.rowIndex));
-          for (let r = 7; r <= 18; r++) {
-            if (!used.has(r)) {
-              newRowIndex = r;
-              break;
-            }
-          }
-        }
-
-        const newItem: InventoryItem = {
-          id: `${targetCategory}_${newRowIndex}`,
-          category: targetCategory,
-          rowIndex: newRowIndex,
-          ...data,
-          stockStatus: calculateStockStatus(
-            data.currentStock,
-            data.minLimit,
-            data.maxLimit,
-            data.name
-          ),
-          restockQty: calculateRestockQty(data.currentStock, data.minLimit, data.maxLimit),
-          percentOfMax: calculatePercentOfMax(data.currentStock, data.maxLimit),
-        };
-
-        await commitMutationToLocal(
-          currentSheet.id,
-          {
-            ...sourceItemsMap,
-            [targetCategory]: [...(sourceItemsMap[targetCategory] || []), newItem],
-          },
-          sourceCategories
-        );
-
-        if (capacityWarning) {
-          Alert.alert('Category Notice', capacityWarning);
-        }
-      }
-    } finally {
-      syncLockRef.current = false;
-      setIsMutating(false);
-    }
-  };
-
-  // Add New Category with pre-write conflict check
-  const handleAddCategory = async (catName: string) => {
-    const currentSheet = activeSheetRef.current;
-    if (!currentSheet || syncLockRef.current) return;
-
-    syncLockRef.current = true;
-    setIsMutating(true);
-    try {
-      if (!isDemoModeRef.current) {
-        const verification = await verifySheetMatchesBaselineBeforeWrite(currentSheet);
-        if (verification.networkError) {
-          throw new Error(verification.networkError);
-        }
-        if (!verification.canProceed) {
-          return;
-        }
-      }
-
-      const base = baselineSnapshotRef.current;
-      const sourceItemsMap = base ? base.itemsByCategory : itemsByCategory;
-      const sourceCategories = base ? base.categories : categories;
-
-      let dashboardRow = 10 + sourceCategories.length;
-      if (!isDemoModeRef.current) {
-        const res = await sheetsService.addCategory(
-          currentSheet.id,
-          catName,
-          currentSheet.scriptUrl
-        );
-        dashboardRow = res.dashboardRow;
-      }
-
-      const newSummary: CategorySummary = {
-        category: catName,
-        rowIndex: dashboardRow,
-        totalItems: 0,
-        okCount: 0,
-        belowMinCount: 0,
-        aboveMaxCount: 0,
-        percentHealthy: 1.0,
-        avgPercentOfMax: 0,
-        categoryHealth: '—',
-      };
-
-      await commitMutationToLocal(
-        currentSheet.id,
-        { ...sourceItemsMap, [catName]: [] },
-        [...sourceCategories, newSummary]
+      await handleUpdateStock(
+        item.category, item.sheetRowIndex, newStock, item.name, item.unit,
+        item.minLimit, item.maxLimit, item.currentStock
       );
-      selectedCategoryRef.current = catName;
-      setSelectedCategory(catName);
-      setActiveTab('inventory');
-      Alert.alert(
-        'Category Added',
-        `Tab "${catName}" created from template and linked to Dashboard!A${dashboardRow}.`
-      );
-    } finally {
-      syncLockRef.current = false;
-      setIsMutating(false);
+    } catch (error: any) {
+      Alert.alert('Restock Failed', error?.message || 'The restock could not be saved.');
     }
   };
 
-  // Switching active sheet cleanly resets state and downloads fresh data for that sheet
+  const handleSaveItem = async (data: ItemDetails) => {
+    if (data.name.length > 200 || data.unit.length > 80 || /[\x00-\x1f\x7f]/.test(data.name + data.unit)) {
+      throw new Error('Use 200 characters or fewer for the item name and 80 or fewer for the unit.');
+    }
+    const values = {
+      ...data,
+      maxLimit: normalizeStockValue(data.maxLimit),
+      minLimit: normalizeStockValue(data.minLimit),
+      currentStock: normalizeStockValue(data.currentStock),
+    };
+    const category = editingItem?.category ?? selectedCategoryRef.current;
+    await commitLocalEdits(base => {
+      const items = base.itemsByCategory[category];
+      if (!items) throw new Error('Choose a category before adding an item.');
+      const rowIndex = editingItem?.rowIndex ?? getCategoryCapacity(category, items).nextRowIndex;
+      if (rowIndex === undefined) throw new Error('This category already has 12 items.');
+      if (editingItem && !items.some(item => item.rowIndex === rowIndex && sameItemDetails(item, editingItem))) {
+        throw new Error('This item has changed. Reopen it before saving.');
+      }
+      return [{ type: 'item', category, rowIndex, ...values }];
+    });
+    setEditingItem(null);
+  };
+
+  const handleRecordPurchase = async (expected: InventoryItem, details: PurchaseDetails) => {
+    const purchaseDetails = normalizePurchaseDetails(details);
+    const { category, rowIndex } = expected;
+    const id = randomUUID();
+    await commitLocalEdits(base => {
+      if (base.purchaseHistorySupported === false) {
+        throw new Error('Update the Google Sheets connection script to enable purchase tracking.');
+      }
+      const item = base.itemsByCategory[category]?.find(value => value.rowIndex === rowIndex);
+      if (!item || item.name !== expected.name || item.unit !== expected.unit) {
+        throw new Error('This item has changed. Reopen it before recording a purchase.');
+      }
+      if (base.purchaseUnitAndDeleteSupported === false && purchaseDetails.unit !== item.unit) {
+        throw new Error('Update the Google Sheets connection script to use a different buying unit.');
+      }
+      return [{
+        type: 'purchase',
+        purchase: { id, category, rowIndex, name: item.name, ...purchaseDetails },
+      }];
+    });
+  };
+
+  const handleEditPurchase = async (expected: StockPurchase, details: PurchaseDetails) => {
+    const { unit, ...purchaseDetails } = normalizePurchaseDetails(details);
+    await commitLocalEdits(base => {
+      if (base.purchaseEditingSupported === false) {
+        throw new Error('Update the Google Sheets connection script to enable purchase editing.');
+      }
+      const current = findUnchangedPurchase(base, expected);
+      const buyingUnitChanged = unit !== current.unit;
+      if (buyingUnitChanged && base.purchaseUnitAndDeleteSupported === false) {
+        throw new Error('Update the Google Sheets connection script to change the buying unit.');
+      }
+      return [{
+        type: 'editPurchase', id: current.id, ...purchaseDetails, ...(buyingUnitChanged ? { unit } : {}),
+      }];
+    });
+  };
+
+  const handleDeletePurchase = async (expected: StockPurchase) => {
+    await commitLocalEdits(base => {
+      if (base.purchaseUnitAndDeleteSupported === false) {
+        throw new Error('Update the Google Sheets connection script to delete purchases.');
+      }
+      const current = findUnchangedPurchase(base, expected);
+      return [{ type: 'deletePurchase', id: current.id }];
+    });
+  };
+
+  const handleAddCategory = async (categoryName: string) => {
+    if (categoryName.length > 100 || /[\\/:?*\[\]\x00-\x1f\x7f]/.test(categoryName) ||
+        /^(dashboard|category template|template|purchase history|_stock_list_sync_receipts|total.*)$/i.test(categoryName)) {
+      throw new Error('Choose a different category name.');
+    }
+    await commitLocalEdits(base => {
+      if (base.categories.some(category => category.category.toLowerCase() === categoryName.toLowerCase())) {
+        throw new Error('A category with this name already exists.');
+      }
+      const dashboardRow = findNextCategoryRow(base.categories);
+      if (dashboardRow === null) throw new Error('The kitchen sheet already has 10 categories.');
+      return [{ type: 'category', categoryName, dashboardRow }];
+    });
+    handleSelectCategory(categoryName);
+  };
+
   const handleSwitchSheet = async (sheetId: string) => {
-    const found = savedSheets.find(s => s.id === sheetId);
-    if (found) {
-      isDemoModeRef.current = false;
-      await StorageService.saveUserSettings({ activeSheetId: sheetId, isDemoMode: false });
-      setUserSettings(prev => ({ ...prev, activeSheetId: sheetId, isDemoMode: false }));
-
-      activeSheetRef.current = found;
-      baselineSnapshotRef.current = null;
-      setActiveSheet(found);
-      setKpis(EMPTY_KPIS);
-      setCategories([]);
-      setItemsByCategory({});
-      setLowStockItems([]);
-      await StorageService.setActiveSheetId(sheetId);
-      setLoadingMessage(`Downloading "${found.label}"...`);
-      setIsLoading(true);
-      try {
-        await downloadSheetToLocal(found);
-      } finally {
-        setIsLoading(false);
-      }
-      Alert.alert('Switched Sheet', `Now syncing with "${found.label}".`);
+    const sheet = savedSheets.find(saved => saved.id === sheetId);
+    if (!sheet || syncLockRef.current) return;
+    isDemoModeRef.current = false;
+    await StorageService.setActiveSheetId(sheetId);
+    const settings = await StorageService.saveUserSettings({ activeSheetId: sheetId, isDemoMode: false });
+    setUserSettings(settings);
+    setLoadingMessage('Opening ' + sheet.label + '...');
+    setIsLoading(true);
+    try {
+      await openSheet(sheet);
+    } catch (error: any) {
+      Alert.alert('Could Not Open Sheet', error?.message || 'The kitchen sheet could not be opened.');
+    } finally {
+      setIsLoading(false);
     }
   };
 
   const handleSignOut = async () => {
     await AuthService.signOut();
+    await StorageService.setActiveSheetId(null);
+    const settings = await StorageService.saveUserSettings({ activeSheetId: null, isDemoMode: false });
+    setUserSettings(settings);
     isDemoModeRef.current = false;
-    activeSheetRef.current = null;
-    baselineSnapshotRef.current = null;
     setUserAccount(null);
     setActiveSheet(null);
-    setKpis(EMPTY_KPIS);
-    setCategories([]);
-    setItemsByCategory({});
-    setLowStockItems([]);
+    resetConnectionView();
     setShowConnectModal(true);
+  };
+
+  const copyLocalEdits = async (archived = false) => {
+    const sync = stockSyncRef.current;
+    if (!sync) return;
+    try {
+      const state = await sync.getState();
+      const data = !archived && state?.pending.length
+        ? { snapshot: state.snapshot, pending: state.pending }
+        : await sync.getRecovery();
+      if (!data) return;
+      await Clipboard.setStringAsync(JSON.stringify(data, null, 2));
+      Alert.alert('Local Copy Ready', 'The saved inventory and pending changes are on the clipboard.');
+    } catch (error: any) {
+      Alert.alert('Copy Failed', error?.message || 'The local copy could not be opened.');
+    }
+  };
+
+  const useSharedSheet = () => {
+    const sync = stockSyncRef.current;
+    if (!sync) return;
+    Alert.alert(
+      'Use shared sheet?',
+      'Your local changes will be archived on this device. The inventory will reload from Google Sheets.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Use Shared Sheet',
+          onPress: async () => {
+            if (stockSyncRef.current !== sync || syncLockRef.current) return;
+            syncLockRef.current = true;
+            setIsRefreshing(true);
+            try {
+              const state = await sync.useRemote();
+              applySyncState(sync, state);
+              if (stockSyncRef.current === sync) setHasRecovery(true);
+            } catch (error: any) {
+              Alert.alert('Could Not Load Shared Sheet', error?.message || 'Try again when connected.');
+            } finally {
+              syncLockRef.current = false;
+              if (stockSyncRef.current === sync) setIsRefreshing(false);
+            }
+          },
+        },
+      ]
+    );
   };
 
   if (isLoading) {
@@ -855,29 +632,19 @@ export default function App() {
           initialSheet={activeSheet}
           onConnected={async sheet => {
             isDemoModeRef.current = false;
-            setUserSettings(prev => ({
-              ...prev,
-              activeSheetId: sheet.id,
-              isDemoMode: false,
-              defaultScriptUrl: sheet.scriptUrl,
-            }));
-            activeSheetRef.current = sheet;
-            baselineSnapshotRef.current = null;
-            setActiveSheet(sheet);
-            setSavedSheets(prev => [...prev.filter(s => s.id !== sheet.id), sheet]);
-            setKpis(EMPTY_KPIS);
-            setCategories([]);
-            setItemsByCategory({});
-            setLowStockItems([]);
-            setShowConnectModal(false);
-            setLoadingMessage('Downloading Kitchen Sheet...');
+            setUserSettings(prev => ({ ...prev, activeSheetId: sheet.id, isDemoMode: false }));
+            setSavedSheets(prev => [...prev.filter(saved => saved.id !== sheet.id), sheet]);
+            setLoadingMessage('Opening kitchen sheet...');
             setIsLoading(true);
             try {
-              await downloadSheetToLocal(sheet);
+              await openSheet(sheet);
+            } catch (error: any) {
+              Alert.alert('Could Not Open Sheet', error?.message || 'The kitchen sheet could not be opened.');
             } finally {
               setIsLoading(false);
             }
           }}
+          onCancel={activeSheet?.secureSync || isDemoModeRef.current ? () => setShowConnectModal(false) : undefined}
           onExploreDemo={() => {
             loadDemoData();
           }}
@@ -903,14 +670,44 @@ export default function App() {
           }
           sheetLabel={activeSheet?.label}
           lastSynced={lastSyncedTime}
+          syncStatus={syncState?.pending.length ? 'Changes saved on this device' : undefined}
           isSyncing={isRefreshing || isMutating}
-          onRefresh={() =>
-            activeSheetRef.current &&
-            !isDemoModeRef.current &&
-            downloadSheetToLocal(activeSheetRef.current, { isPullRefresh: true })
-          }
+          onRefresh={refreshActiveSheet}
           onOpenSettings={() => setActiveTab('settings')}
         />
+
+        {(syncState?.conflict || syncState?.error || connectionIssue) && (
+          <View style={styles.syncNotice}>
+            <Text style={styles.syncNoticeText} accessibilityLiveRegion="polite">
+              {syncState?.conflict
+                ? 'The shared sheet changed. Your local edits are saved and sync is paused.'
+                : syncState?.error?.message || connectionIssue}
+            </Text>
+            <View style={styles.syncActions}>
+              {(syncState?.pending.length ?? 0) > 0 && (
+                <TouchableOpacity onPress={() => copyLocalEdits()}>
+                  <Text style={styles.syncAction}>Copy Local Edits</Text>
+                </TouchableOpacity>
+              )}
+              {(syncState?.conflict || (syncState?.error && syncState.retryAt === null &&
+                syncState.error.code !== 'unauthorized' && syncState.pending.length > 0)) && (
+                <TouchableOpacity onPress={useSharedSheet}>
+                  <Text style={styles.syncAction}>Use Shared Sheet</Text>
+                </TouchableOpacity>
+              )}
+              {(syncState?.error?.code === 'unauthorized' || !baselineSnapshotRef.current) && (
+                <TouchableOpacity onPress={() => setShowConnectModal(true)}>
+                  <Text style={styles.syncAction}>Change Connection</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
+        )}
+        {hasRecovery && activeTab === 'settings' && (
+          <TouchableOpacity style={styles.syncNotice} onPress={() => copyLocalEdits(true)}>
+            <Text style={styles.syncAction}>Copy Archived Local Edits</Text>
+          </TouchableOpacity>
+        )}
 
         {/* Tab Screens */}
         <View style={styles.screenContainer}>
@@ -919,11 +716,7 @@ export default function App() {
               kpis={kpis}
               categories={categories}
               isRefreshing={isRefreshing}
-              onRefresh={() =>
-                activeSheetRef.current &&
-                !isDemoModeRef.current &&
-                downloadSheetToLocal(activeSheetRef.current, { isPullRefresh: true })
-              }
+              onRefresh={refreshActiveSheet}
               onSelectCategory={handleSelectCategory}
               onNavigateToShoppingList={() => setActiveTab('shopping')}
               onOpenAddItem={() => {
@@ -939,19 +732,13 @@ export default function App() {
               categories={categories.map(c => c.category)}
               selectedCategory={selectedCategory}
               onSelectCategory={handleSelectCategory}
-              items={itemsByCategory[selectedCategory] || []}
+              itemsByCategory={itemsByCategory}
+              purchases={purchases}
               isRefreshing={isRefreshing}
               isSyncing={isMutating}
-              onRefresh={() =>
-                activeSheetRef.current &&
-                !isDemoModeRef.current &&
-                downloadSheetToLocal(activeSheetRef.current, { isPullRefresh: true })
-              }
+              onRefresh={refreshActiveSheet}
               onUpdateStock={handleUpdateStock}
-              onEditItem={item => {
-                setEditingItem(item);
-                setAddItemModalVisible(true);
-              }}
+              onEditItem={openItemEditor}
               onDeleteItem={handleDeleteItem}
               onAddItem={cat => {
                 selectedCategoryRef.current = cat;
@@ -966,13 +753,9 @@ export default function App() {
             <ShoppingListScreen
               lowStockItems={lowStockItems}
               isRefreshing={isRefreshing}
-              onRefresh={() =>
-                activeSheetRef.current &&
-                !isDemoModeRef.current &&
-                downloadSheetToLocal(activeSheetRef.current, { isPullRefresh: true })
-              }
+              onRefresh={refreshActiveSheet}
+              onEditItem={handleEditRestockItem}
               onRestockItem={handleRestockItem}
-              onRestockAll={handleRestockAll}
             />
           )}
 
@@ -986,18 +769,8 @@ export default function App() {
                 const updated = await StorageService.saveUserSettings(newSet);
                 setUserSettings(updated);
               }}
-              onSheetUpdated={async updatedSheet => {
-                activeSheetRef.current = updatedSheet;
-                setActiveSheet(updatedSheet);
-                setSavedSheets(prev => [
-                  ...prev.filter(s => s.id !== updatedSheet.id),
-                  updatedSheet,
-                ]);
-                if (!isDemoModeRef.current) {
-                  await downloadSheetToLocal(updatedSheet);
-                }
-              }}
               onSwitchSheet={handleSwitchSheet}
+              onSheetRemoved={id => setSavedSheets(prev => prev.filter(sheet => sheet.id !== id))}
               onAddNewSheet={() => setShowConnectModal(true)}
               onSignOut={handleSignOut}
             />
@@ -1078,15 +851,20 @@ export default function App() {
         <AddEditItemModal
           visible={addItemModalVisible}
           item={editingItem}
-          category={selectedCategory}
+          category={editingItem?.category ?? selectedCategory}
           onClose={() => {
             setAddItemModalVisible(false);
             setEditingItem(null);
           }}
           onSave={handleSaveItem}
-          onDelete={async it => {
-            await handleDeleteItem(it.category, it.rowIndex, it.name);
-          }}
+          onDelete={handleDeleteItem}
+          purchases={purchases}
+          purchaseUpgradeRequired={purchaseUpgradeRequired || syncState?.error?.code === 'upgrade_required'}
+          purchaseEditUpgradeRequired={syncState?.snapshot.purchaseEditingSupported === false}
+          purchaseUnitAndDeleteUpgradeRequired={syncState?.snapshot.purchaseUnitAndDeleteSupported === false}
+          onRecordPurchase={handleRecordPurchase}
+          onEditPurchase={handleEditPurchase}
+          onDeletePurchase={handleDeletePurchase}
         />
 
         {/* Add Category Modal */}
@@ -1104,6 +882,24 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: Colors.surface,
+  },
+  syncNotice: {
+    backgroundColor: Colors.warningBg,
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: Spacing.sm,
+  },
+  syncNoticeText: {
+    color: Colors.warningText,
+  },
+  syncActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: Spacing.lg,
+  },
+  syncAction: {
+    color: Colors.primary,
+    fontWeight: Typography.fontWeights.bold,
+    paddingVertical: Spacing.sm,
   },
   screenContainer: {
     flex: 1,

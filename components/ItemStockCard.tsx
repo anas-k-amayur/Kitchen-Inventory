@@ -1,14 +1,16 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
+import { Pressable, View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { Colors, BorderRadius, Typography, Spacing } from '../constants/theme';
-import { InventoryItem } from '../types';
+import { InventoryItem, StockPurchase } from '../types';
 import { StatusBadge } from './StatusBadge';
 import { ProgressBar } from './ProgressBar';
-import { formatStockValue, getStepSizeForUnit } from '../utils/smartStepper';
+import { formatStockValue } from '../utils/smartStepper';
 import { Ionicons } from '@expo/vector-icons';
+import { formatPurchasePrice, formatPurchaseQuantity } from './PurchaseHistory';
 
 interface ItemStockCardProps {
   item: InventoryItem;
+  lastPurchase?: StockPurchase;
   onIncrement: () => void;
   onDecrement: () => void;
   onTapNumber: () => void;
@@ -19,6 +21,7 @@ interface ItemStockCardProps {
 
 export const ItemStockCard: React.FC<ItemStockCardProps> = ({
   item,
+  lastPurchase,
   onIncrement,
   onDecrement,
   onTapNumber,
@@ -26,57 +29,82 @@ export const ItemStockCard: React.FC<ItemStockCardProps> = ({
   onDelete,
   disabled = false,
 }) => {
-  const stepSize = getStepSizeForUnit(item.unit);
-
+  const pricePerUnit = lastPurchase ? lastPurchase.price / lastPurchase.quantity : null;
   return (
     <View style={styles.card}>
-      {/* Top Header Row */}
-      <View style={styles.topRow}>
-        <View style={styles.titleArea}>
+      {/* Keep the edit target behind, and separate from, stock and delete actions. */}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Edit ${item.name}`}
+        accessibilityHint="Opens item details and price history"
+        accessibilityState={{ disabled }}
+        disabled={disabled}
+        onPress={onEdit}
+        style={({ pressed }) => [styles.editTarget, pressed && styles.editTargetPressed]}
+      />
+
+      <View pointerEvents="box-none" style={styles.topRow}>
+        <View pointerEvents="none" style={styles.titleArea}>
           <Text style={styles.itemName} numberOfLines={1}>
             {item.name}
           </Text>
           <Text style={styles.unitText}>{item.unit}</Text>
         </View>
 
-        <View style={styles.badgeAndEdit}>
+        <View pointerEvents="none">
           <StatusBadge status={item.stockStatus} size="small" />
-          <TouchableOpacity
-            style={[styles.editButton, disabled && styles.btnDisabled]}
-            onPress={onEdit}
-            disabled={disabled}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          >
-            <Ionicons name="create-outline" size={18} color={Colors.textSecondary} />
-          </TouchableOpacity>
-          {onDelete && (
-            <TouchableOpacity
-              style={[styles.deleteButton, disabled && styles.btnDisabled]}
-              onPress={onDelete}
-              disabled={disabled}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            >
-              <Ionicons name="trash-outline" size={17} color={Colors.dangerText} />
-            </TouchableOpacity>
-          )}
         </View>
+
+        {onDelete && (
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={`Delete ${item.name}`}
+            accessibilityState={{ disabled }}
+            disabled={disabled}
+            onPress={onDelete}
+            style={[styles.deleteButton, disabled && styles.btnDisabled]}
+            activeOpacity={0.65}
+          >
+            <View pointerEvents="none" style={styles.deleteGlyph}>
+              <Ionicons name="trash-bin-outline" size={18} color={Colors.dangerText} />
+            </View>
+          </TouchableOpacity>
+        )}
       </View>
 
+      {lastPurchase && (
+        <View pointerEvents="none" style={styles.lastPurchase}>
+          <Ionicons name="receipt-outline" size={16} color={Colors.primary} />
+          <View style={styles.lastPurchaseDetails}>
+            <Text style={styles.lastPurchaseText}>
+              Last purchase · {formatPurchasePrice(lastPurchase.price)} paid for{' '}
+              {formatPurchaseQuantity(lastPurchase.quantity)} {lastPurchase.unit}
+            </Text>
+            {pricePerUnit !== null && Number.isFinite(pricePerUnit) && (
+              <Text style={styles.lastPurchaseRate}>
+                {formatPurchasePrice(pricePerUnit)} per {lastPurchase.unit}
+              </Text>
+            )}
+          </View>
+        </View>
+      )}
+
       {/* Progress Bar (Current vs Min & Max) */}
-      <ProgressBar
-        current={item.currentStock}
-        min={item.minLimit}
-        max={item.maxLimit}
-        unit={item.unit}
-      />
+      <View pointerEvents="none">
+        <ProgressBar current={item.currentStock} min={item.minLimit} max={item.maxLimit} unit={item.unit} />
+      </View>
 
       {/* Stepper Control & Quick Update Row */}
-      <View style={styles.stepperContainer}>
-        <Text style={styles.stepHint}>Tap number to type exact amount</Text>
+      <View pointerEvents="box-none" style={styles.stepperContainer}>
+        <View pointerEvents="none">
+          <Text style={styles.stepHint}>Tap number to type exact amount</Text>
+        </View>
 
-        <View style={styles.controlsRow}>
+        <View pointerEvents="box-none" style={styles.controlsRow}>
           {/* Decrement Button */}
           <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={`Decrease ${item.name} stock`}
             style={[styles.stepBtn, disabled && styles.btnDisabled]}
             onPress={onDecrement}
             disabled={disabled || item.currentStock <= 0}
@@ -87,6 +115,8 @@ export const ItemStockCard: React.FC<ItemStockCardProps> = ({
 
           {/* Tappable Stock Number */}
           <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={`Set ${item.name} stock. Current stock is ${formatStockValue(item.currentStock)} ${item.unit}`}
             style={[styles.numberButton, disabled && styles.btnDisabled]}
             onPress={onTapNumber}
             disabled={disabled}
@@ -98,6 +128,8 @@ export const ItemStockCard: React.FC<ItemStockCardProps> = ({
 
           {/* Increment Button */}
           <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={`Increase ${item.name} stock`}
             style={[styles.stepBtn, disabled && styles.btnDisabled]}
             onPress={onIncrement}
             disabled={disabled}
@@ -125,6 +157,13 @@ const styles = StyleSheet.create({
     shadowRadius: 3,
     elevation: 1,
   },
+  editTarget: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: BorderRadius.lg,
+  },
+  editTargetPressed: {
+    backgroundColor: Colors.primaryTint,
+  },
   topRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -145,18 +184,45 @@ const styles = StyleSheet.create({
     color: Colors.textMuted,
     marginTop: 1,
   },
-  badgeAndEdit: {
+  lastPurchase: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: Spacing.xs,
+    padding: Spacing.xs,
+    marginTop: Spacing.xs,
+    borderRadius: BorderRadius.sm,
+    backgroundColor: Colors.primaryTint,
   },
-  editButton: {
-    padding: 4,
+  lastPurchaseDetails: {
+    flex: 1,
+    gap: 2,
+  },
+  lastPurchaseText: {
+    color: Colors.primaryDark,
+    fontSize: Typography.fontSizes.sm,
+    fontWeight: Typography.fontWeights.semibold,
+  },
+  lastPurchaseRate: {
+    color: Colors.textSecondary,
+    fontSize: Typography.fontSizes.xs,
   },
   deleteButton: {
-    padding: 4,
-    backgroundColor: '#FDECEC',
-    borderRadius: BorderRadius.sm,
+    width: 44,
+    height: 44,
+    marginLeft: Spacing.xs,
+    marginRight: -7,
+    marginTop: -7,
+    alignSelf: 'flex-start',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deleteGlyph: {
+    width: 30,
+    height: 30,
+    borderRadius: BorderRadius.md,
+    backgroundColor: Colors.dangerBg,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   stepperContainer: {
     marginTop: Spacing.xs,
