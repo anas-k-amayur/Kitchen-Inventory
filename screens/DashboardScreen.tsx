@@ -111,11 +111,25 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
 
         {/* Category Health List (Dashboard!A10:H19) */}
         <View style={styles.categorySection}>
-          <View style={styles.sectionTitleRow}>
-            <Text style={styles.sectionHeader}>CATEGORY HEALTH SUMMARY</Text>
-            <TouchableOpacity onPress={onOpenAddCategory} style={styles.addCategoryHeaderBtn}>
-              <Ionicons name="add-circle-outline" size={16} color={Colors.primary} />
-              <Text style={styles.addCategoryHeaderText}>Add Category</Text>
+          <Text style={styles.sectionHeader}>CATEGORY HEALTH SUMMARY</Text>
+          <View style={styles.categoryActions}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              style={[styles.actionButton, styles.addCategoryButton]}
+              onPress={onOpenAddCategory}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="folder-outline" size={18} color={Colors.primaryDark} />
+              <Text style={[styles.actionText, styles.addCategoryText]}>Add Category</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              accessibilityRole="button"
+              style={[styles.actionButton, styles.addItemButton]}
+              onPress={onOpenAddItem}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="add" size={20} color={Colors.textLight} />
+              <Text style={[styles.actionText, styles.addItemText]}>Add Item</Text>
             </TouchableOpacity>
           </View>
 
@@ -135,26 +149,6 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         </View>
       </ScrollView>
 
-      {/* Floating Action Button (FAB) */}
-      <View style={styles.fabContainer}>
-        <TouchableOpacity
-          style={styles.fabCategory}
-          onPress={onOpenAddCategory}
-          activeOpacity={0.8}
-        >
-          <Ionicons name="folder-outline" size={18} color={Colors.primaryDark} />
-          <Text style={styles.fabCategoryText}>+ Category</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.fabItem}
-          onPress={onOpenAddItem}
-          activeOpacity={0.8}
-        >
-          <Ionicons name="add" size={24} color={Colors.textLight} />
-          <Text style={styles.fabItemText}>Add Item</Text>
-        </TouchableOpacity>
-      </View>
     </View>
   );
 };
@@ -166,7 +160,6 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     padding: Spacing.lg,
-    paddingBottom: 90, // room for FAB
   },
   kpiSection: {
     marginBottom: Spacing.lg,
@@ -217,21 +210,43 @@ const styles = StyleSheet.create({
   categorySection: {
     marginBottom: Spacing.lg,
   },
-  sectionTitleRow: {
+  categoryActions: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: Spacing.sm,
+    flexWrap: 'wrap',
+    gap: Spacing.sm,
+    marginBottom: Spacing.md,
   },
-  addCategoryHeaderBtn: {
+  actionButton: {
+    flexBasis: 128,
+    flexGrow: 1,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    justifyContent: 'center',
+    gap: Spacing.xs,
+    borderRadius: BorderRadius.full,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
   },
-  addCategoryHeaderText: {
-    fontSize: Typography.fontSizes.xs,
-    color: Colors.primary,
-    fontWeight: Typography.fontWeights.semibold,
+  actionText: {
+    flexShrink: 1,
+    textAlign: 'center',
+    fontSize: Typography.fontSizes.sm,
+    fontWeight: Typography.fontWeights.bold,
+  },
+  addCategoryButton: {
+    backgroundColor: Colors.surface,
+    borderWidth: 1.5,
+    borderColor: Colors.primary,
+  },
+  addCategoryText: {
+    color: Colors.primaryDark,
+  },
+  addItemButton: {
+    backgroundColor: Colors.primary,
+  },
+  addItemText: {
+    color: Colors.textLight,
   },
   emptyCategories: {
     backgroundColor: Colors.surface,
@@ -242,53 +257,5 @@ const styles = StyleSheet.create({
   emptyText: {
     fontSize: Typography.fontSizes.sm,
     color: Colors.textMuted,
-  },
-  fabContainer: {
-    position: 'absolute',
-    bottom: 20,
-    right: 20,
-    flexDirection: 'row',
-    gap: 10,
-    alignItems: 'center',
-  },
-  fabCategory: {
-    backgroundColor: Colors.surface,
-    borderWidth: 1.5,
-    borderColor: Colors.primary,
-    borderRadius: BorderRadius.full,
-    paddingHorizontal: 14,
-    height: 44,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    shadowColor: Colors.shadowColor,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.12,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  fabCategoryText: {
-    color: Colors.primaryDark,
-    fontWeight: Typography.fontWeights.bold,
-    fontSize: Typography.fontSizes.sm,
-  },
-  fabItem: {
-    backgroundColor: Colors.primary,
-    borderRadius: BorderRadius.full,
-    paddingHorizontal: 16,
-    height: 48,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    shadowColor: Colors.shadowColor,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.2,
-    shadowRadius: 6,
-    elevation: 5,
-  },
-  fabItemText: {
-    color: Colors.textLight,
-    fontWeight: Typography.fontWeights.bold,
-    fontSize: Typography.fontSizes.sm,
   },
 });

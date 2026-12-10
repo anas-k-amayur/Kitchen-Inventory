@@ -26,7 +26,7 @@ export const Header: React.FC<HeaderProps> = ({
     <View style={styles.container}>
       <View style={styles.titleArea}>
         <View style={styles.titleRow}>
-          <Text style={styles.appName}>KITCHEN INVENTORY</Text>
+          <Text style={styles.appName} numberOfLines={1}>KITCHEN INVENTORY</Text>
           {sheetLabel && (
             <View style={styles.sheetBadge}>
               <Text style={styles.sheetBadgeText} numberOfLines={1}>
@@ -35,7 +35,7 @@ export const Header: React.FC<HeaderProps> = ({
             </View>
           )}
         </View>
-        <Text style={styles.screenTitle}>{title}</Text>
+        <Text style={styles.screenTitle} numberOfLines={2}>{title}</Text>
         {(syncStatus || lastSynced) && (
           <Text style={styles.lastSyncedText}>{syncStatus || 'Last synced: ' + lastSynced}</Text>
         )}
@@ -45,9 +45,11 @@ export const Header: React.FC<HeaderProps> = ({
         {onRefresh && (
           <TouchableOpacity
             style={styles.iconButton}
+            accessibilityRole="button"
+            accessibilityLabel="Refresh stock"
+            accessibilityState={{ disabled: isSyncing, busy: isSyncing }}
             onPress={onRefresh}
             disabled={isSyncing}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
             {isSyncing ? (
               <ActivityIndicator size="small" color={Colors.primary} />
@@ -60,8 +62,9 @@ export const Header: React.FC<HeaderProps> = ({
         {onOpenSettings && (
           <TouchableOpacity
             style={styles.iconButton}
+            accessibilityRole="button"
+            accessibilityLabel="Open settings"
             onPress={onOpenSettings}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
             <Ionicons name="settings-outline" size={22} color={Colors.textSecondary} />
           </TouchableOpacity>
@@ -78,13 +81,14 @@ const styles = StyleSheet.create({
     paddingTop: Spacing.md,
     paddingBottom: Spacing.md,
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    gap: Spacing.sm,
     alignItems: 'center',
     borderBottomWidth: 1,
     borderBottomColor: Colors.border,
   },
   titleArea: {
     flex: 1,
+    minWidth: 0,
   },
   titleRow: {
     flexDirection: 'row',
@@ -93,12 +97,15 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   appName: {
+    flexShrink: 1,
     fontSize: Typography.fontSizes.xs,
     fontWeight: Typography.fontWeights.bold,
     color: Colors.primary,
     letterSpacing: 1,
   },
   sheetBadge: {
+    flexShrink: 1,
+    minWidth: 0,
     backgroundColor: Colors.primaryTint,
     paddingHorizontal: 8,
     paddingVertical: 1,
@@ -125,8 +132,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   iconButton: {
-    width: 38,
-    height: 38,
+    width: 44,
+    height: 44,
     borderRadius: BorderRadius.md,
     backgroundColor: Colors.surfaceSubtle,
     borderWidth: 1,

@@ -190,6 +190,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   }, [purchases]);
 
   const capacity = getCategoryCapacity(selectedCategory, itemsByCategory[selectedCategory] || []);
+  const canAddItem = categories.includes(selectedCategory) && !capacity.isFull;
   const filters: { value: typeof statusFilter; label: string; icon: React.ComponentProps<typeof Ionicons>['name'] }[] = [
     { value: 'All', label: 'All', icon: 'apps-outline' },
     { value: 'Below Min', label: 'Low Stock', icon: 'alert-circle-outline' },
@@ -297,15 +298,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 ? `No items matching "${searchQuery}" in ${category}.`
                 : `No items in ${category} yet.`}
             </Text>
-            {isSelected && !getCategoryCapacity(category, pageItems).isFull && (
-              <TouchableOpacity
-                style={styles.emptyAddBtn}
-                onPress={() => onAddItem(category)}
-              >
-                <Ionicons name="add" size={16} color={Colors.textLight} />
-                <Text style={styles.emptyAddBtnText}>Add First Item</Text>
-              </TouchableOpacity>
-            )}
           </View>
         )}
       </ScrollView>
@@ -371,7 +363,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           ) : null}
         </View>
 
-        {/* Capacity Indicator (Pre-formatted 12 rows max) */}
+        {/* Capacity and add action */}
         <View style={styles.capacityRow}>
           <View style={[styles.capacityBadge, capacity.isFull && styles.capacityBadgeFull]}>
             <Ionicons
@@ -385,9 +377,21 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 capacity.isFull && { color: Colors.dangerText, fontWeight: '700' },
               ]}
             >
-              {capacity.occupiedRows} / {capacity.totalRows} items used (Rows 7-18)
+              {capacity.occupiedRows} / {capacity.totalRows} items used
             </Text>
           </View>
+          {canAddItem && (
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={`Add item in ${selectedCategory}`}
+              style={styles.addItemButton}
+              onPress={() => onAddItem(selectedCategory)}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="add" size={20} color={Colors.textLight} />
+              <Text style={styles.addItemText}>Add Item</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
         {/* Status Filter Pills */}
@@ -453,18 +457,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         onSave={handleSaveExactStock}
       />
 
-      {/* Floating Add Item Button */}
-      {!capacity.isFull && (
-        <TouchableOpacity
-          style={styles.fab}
-          accessibilityRole="button"
-          accessibilityLabel={`Add item in ${selectedCategory}`}
-          onPress={() => onAddItem(selectedCategory)}
-          activeOpacity={0.8}
-        >
-          <Ionicons name="add" size={26} color={Colors.textLight} />
-        </TouchableOpacity>
-      )}
     </View>
   );
 };
@@ -531,12 +523,15 @@ const styles = StyleSheet.create({
   },
   capacityRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: 8,
+    gap: Spacing.sm,
+    marginTop: Spacing.sm,
   },
   capacityBadge: {
     flexDirection: 'row',
+    flexShrink: 1,
     alignItems: 'center',
     gap: 6,
     backgroundColor: Colors.primaryTint,
@@ -548,9 +543,27 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.dangerBg,
   },
   capacityText: {
+    flexShrink: 1,
     fontSize: Typography.fontSizes.xs,
     color: Colors.primaryDark,
     fontWeight: Typography.fontWeights.medium,
+  },
+  addItemButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: Spacing.xs,
+    minHeight: 44,
+    borderRadius: BorderRadius.full,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    backgroundColor: Colors.primary,
+  },
+  addItemText: {
+    flexShrink: 1,
+    fontSize: Typography.fontSizes.sm,
+    fontWeight: Typography.fontWeights.bold,
+    color: Colors.textLight,
   },
   statusPillsRow: {
     flexDirection: 'row',
@@ -587,7 +600,7 @@ const styles = StyleSheet.create({
   listContent: {
     paddingTop: Spacing.lg,
     paddingHorizontal: Spacing.lg,
-    paddingBottom: 80,
+    paddingBottom: Spacing.lg,
   },
   emptyContainer: {
     alignItems: 'center',
@@ -606,36 +619,5 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 4,
     maxWidth: 240,
-  },
-  emptyAddBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: Colors.primary,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: BorderRadius.md,
-    marginTop: Spacing.lg,
-  },
-  emptyAddBtnText: {
-    color: Colors.textLight,
-    fontWeight: Typography.fontWeights.bold,
-    fontSize: Typography.fontSizes.sm,
-  },
-  fab: {
-    position: 'absolute',
-    bottom: 20,
-    right: 20,
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: Colors.primary,
-    justifyContent: 'center',
-    alignItems: 'center',
-    shadowColor: Colors.shadowColor,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 5,
-    elevation: 6,
   },
 });

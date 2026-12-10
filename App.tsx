@@ -4,13 +4,12 @@ import {
   View,
   Text,
   TouchableOpacity,
-  SafeAreaView,
   ActivityIndicator,
   Alert,
   AppState,
   AppStateStatus,
 } from 'react-native';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { initialWindowMetrics, SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar as ExpoStatusBar } from 'expo-status-bar';
 import * as Clipboard from 'expo-clipboard';
 import { randomUUID } from 'expo-crypto';
@@ -647,29 +646,31 @@ export default function App() {
   // If first launch or connecting/switching sheet
   if (showConnectModal || !activeSheet) {
     return (
-      <SafeAreaProvider>
+      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
         <ExpoStatusBar style="dark" />
-        <ConnectSheetScreen
-          initialSheet={activeSheet}
-          onConnected={async sheet => {
-            isDemoModeRef.current = false;
-            setUserSettings(prev => ({ ...prev, activeSheetId: sheet.id, isDemoMode: false }));
-            setSavedSheets(prev => [...prev.filter(saved => saved.id !== sheet.id), sheet]);
-            setLoadingMessage('Opening kitchen sheet...');
-            setIsLoading(true);
-            try {
-              await openSheet(sheet);
-            } catch (error: any) {
-              Alert.alert('Could Not Open Sheet', error?.message || 'The kitchen sheet could not be opened.');
-            } finally {
-              setIsLoading(false);
-            }
-          }}
-          onCancel={activeSheet?.secureSync || isDemoModeRef.current ? () => setShowConnectModal(false) : undefined}
-          onExploreDemo={() => {
-            loadDemoData();
-          }}
-        />
+        <SafeAreaView style={styles.safeArea}>
+          <ConnectSheetScreen
+            initialSheet={activeSheet}
+            onConnected={async sheet => {
+              isDemoModeRef.current = false;
+              setUserSettings(prev => ({ ...prev, activeSheetId: sheet.id, isDemoMode: false }));
+              setSavedSheets(prev => [...prev.filter(saved => saved.id !== sheet.id), sheet]);
+              setLoadingMessage('Opening kitchen sheet...');
+              setIsLoading(true);
+              try {
+                await openSheet(sheet);
+              } catch (error: any) {
+                Alert.alert('Could Not Open Sheet', error?.message || 'The kitchen sheet could not be opened.');
+              } finally {
+                setIsLoading(false);
+              }
+            }}
+            onCancel={activeSheet?.secureSync || isDemoModeRef.current ? () => setShowConnectModal(false) : undefined}
+            onExploreDemo={() => {
+              loadDemoData();
+            }}
+          />
+        </SafeAreaView>
       </SafeAreaProvider>
     );
   }
@@ -678,7 +679,7 @@ export default function App() {
     syncState.pending[0]?.operations.some(operation => operation.type === 'moveItem') === true;
 
   return (
-    <SafeAreaProvider>
+    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
       <ExpoStatusBar style="dark" />
       <SafeAreaView style={styles.safeArea}>
         {/* Top Header */}
@@ -806,13 +807,17 @@ export default function App() {
           {/* Dashboard Tab */}
           <TouchableOpacity
             style={styles.navItem}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: activeTab === 'dashboard' }}
             onPress={() => setActiveTab('dashboard')}
           >
-            <Ionicons
-              name={activeTab === 'dashboard' ? 'home' : 'home-outline'}
-              size={22}
-              color={activeTab === 'dashboard' ? Colors.primary : Colors.textMuted}
-            />
+            <View style={styles.navIcon}>
+              <Ionicons
+                name={activeTab === 'dashboard' ? 'home' : 'home-outline'}
+                size={22}
+                color={activeTab === 'dashboard' ? Colors.primary : Colors.textMuted}
+              />
+            </View>
             <Text style={[styles.navText, activeTab === 'dashboard' && styles.navTextActive]}>
               Dashboard
             </Text>
@@ -821,13 +826,17 @@ export default function App() {
           {/* Inventory Tab */}
           <TouchableOpacity
             style={styles.navItem}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: activeTab === 'inventory' }}
             onPress={() => setActiveTab('inventory')}
           >
-            <Ionicons
-              name={activeTab === 'inventory' ? 'nutrition' : 'nutrition-outline'}
-              size={22}
-              color={activeTab === 'inventory' ? Colors.primary : Colors.textMuted}
-            />
+            <View style={styles.navIcon}>
+              <Ionicons
+                name={activeTab === 'inventory' ? 'nutrition' : 'nutrition-outline'}
+                size={22}
+                color={activeTab === 'inventory' ? Colors.primary : Colors.textMuted}
+              />
+            </View>
             <Text style={[styles.navText, activeTab === 'inventory' && styles.navTextActive]}>
               Inventory
             </Text>
@@ -836,9 +845,12 @@ export default function App() {
           {/* Shopping Restock Tab */}
           <TouchableOpacity
             style={styles.navItem}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: activeTab === 'shopping' }}
+            accessibilityLabel={lowStockItems.length ? "Restock, " + lowStockItems.length + " items to buy" : "Restock"}
             onPress={() => setActiveTab('shopping')}
           >
-            <View style={{ position: 'relative' }}>
+            <View style={styles.navIcon}>
               <Ionicons
                 name={activeTab === 'shopping' ? 'cart' : 'cart-outline'}
                 size={22}
@@ -858,13 +870,17 @@ export default function App() {
           {/* Settings Tab */}
           <TouchableOpacity
             style={styles.navItem}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: activeTab === 'settings' }}
             onPress={() => setActiveTab('settings')}
           >
-            <Ionicons
-              name={activeTab === 'settings' ? 'settings' : 'settings-outline'}
-              size={22}
-              color={activeTab === 'settings' ? Colors.primary : Colors.textMuted}
-            />
+            <View style={styles.navIcon}>
+              <Ionicons
+                name={activeTab === 'settings' ? 'settings' : 'settings-outline'}
+                size={22}
+                color={activeTab === 'settings' ? Colors.primary : Colors.textMuted}
+              />
+            </View>
             <Text style={[styles.navText, activeTab === 'settings' && styles.navTextActive]}>
               Settings
             </Text>
@@ -952,14 +968,20 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.surface,
     borderTopWidth: 1,
     borderTopColor: Colors.border,
-    paddingVertical: 8,
-    paddingBottom: 12,
+    paddingVertical: Spacing.xs,
   },
   navItem: {
     flex: 1,
+    minHeight: 48,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 2,
+  },
+  navIcon: {
+    width: 44,
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   navText: {
     fontSize: Typography.fontSizes.xs,
@@ -972,12 +994,12 @@ const styles = StyleSheet.create({
   },
   badge: {
     position: 'absolute',
-    top: -4,
-    right: -10,
+    top: 0,
+    right: 0,
     backgroundColor: Colors.dangerText,
-    borderRadius: 9,
-    minWidth: 18,
-    height: 18,
+    borderRadius: 8,
+    minWidth: 16,
+    height: 16,
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: 4,
