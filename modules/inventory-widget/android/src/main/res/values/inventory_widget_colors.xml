@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="inventory_widget_surface">#F2F7F4</color>
+    <color name="inventory_widget_border">#D7E5DC</color>
+    <color name="inventory_widget_text">#1A2920</color>
+    <color name="inventory_widget_secondary_text">#384D41</color>
+    <color name="inventory_widget_tab_surface">#E1EEE6</color>
+    <color name="inventory_widget_tab_text">#1E3E29</color>
+    <color name="inventory_widget_active_tab_surface">#2D5A3C</color>
+    <color name="inventory_widget_active_tab_text">#FFFFFF</color>
+</resources>

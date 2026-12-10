@@ -1,0 +1,14 @@
+apply plugin: 'com.android.library'
+
+group = 'com.kitcheninventory.widget'
+version = '1.0.0'
+
+def expoModulesCorePlugin = new File(project(':expo-modules-core').projectDir, 'ExpoModulesCorePlugin.gradle')
+apply from: expoModulesCorePlugin
+applyKotlinExpoModulesCorePlugin()
+useCoreDependencies()
+useDefaultAndroidSdkVersions()
+
+android {
+  namespace 'com.kitcheninventory.widget'
+}

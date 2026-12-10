@@ -48,6 +48,7 @@ import { StockOperation, StockSync, StockSyncState } from './services/stockSync'
 import { findNextCategoryRow, getCategoryCapacity } from './utils/rowMapper';
 import { applyStockOperations } from './utils/stockMutations';
 import { recomputeDerivedSummaries, SheetSnapshotData } from './utils/syncConflict';
+import { clearInventoryWidget, publishInventoryWidget } from './services/inventoryWidget';
 import { Ionicons } from '@expo/vector-icons';
 
 type Tab = 'dashboard' | 'inventory' | 'shopping' | 'settings';
@@ -165,7 +166,9 @@ export default function App() {
     setItemsByCategory(snapshot.itemsByCategory);
     setPurchases(snapshot.purchases ?? NO_PURCHASES);
     setPurchaseUpgradeRequired(snapshot.purchaseHistorySupported === false);
-    setLowStockItems(recomputeDerivedSummaries(snapshot.categories, snapshot.itemsByCategory).lowStock);
+    const { lowStock } = recomputeDerivedSummaries(snapshot.categories, snapshot.itemsByCategory);
+    setLowStockItems(lowStock);
+    publishInventoryWidget(snapshot.kpis, snapshot.categories, snapshot.itemsByCategory, lowStock);
     if (snapshot.categories.length > 0 &&
         !snapshot.categories.some(category => category.category === selectedCategoryRef.current)) {
       const firstCategory = snapshot.categories[0].category;
@@ -217,6 +220,7 @@ export default function App() {
   const resetConnectionView = () => {
     stockSyncRef.current = null;
     baselineSnapshotRef.current = null;
+    clearInventoryWidget();
     setSyncState(null);
     setHasRecovery(false);
     setConnectionIssue('');
@@ -327,6 +331,7 @@ export default function App() {
       } catch (err) {
         console.error('Initialization error:', err);
       } finally {
+        if (!baselineSnapshotRef.current) clearInventoryWidget();
         setIsLoading(false);
       }
     }
@@ -449,7 +454,7 @@ export default function App() {
     }
   };
 
-  const handleSaveItem = async (data: ItemDetails) => {
+  const handleSaveItem = async ({ category: destinationCategory, ...data }: ItemDetails & { category: string }) => {
     if (data.name.length > 200 || data.unit.length > 80 || /[\x00-\x1f\x7f]/.test(data.name + data.unit)) {
       throw new Error('Use 200 characters or fewer for the item name and 80 or fewer for the unit.');
     }
@@ -459,7 +464,8 @@ export default function App() {
       minLimit: normalizeStockValue(data.minLimit),
       currentStock: normalizeStockValue(data.currentStock),
     };
-    const category = editingItem?.category ?? selectedCategoryRef.current;
+    const category = editingItem?.category ?? destinationCategory;
+    const isMove = Boolean(editingItem && destinationCategory !== category);
     await commitLocalEdits(base => {
       const items = base.itemsByCategory[category];
       if (!items) throw new Error('Choose a category before adding an item.');
@@ -468,8 +474,23 @@ export default function App() {
       if (editingItem && !items.some(item => item.rowIndex === rowIndex && sameItemDetails(item, editingItem))) {
         throw new Error('This item has changed. Reopen it before saving.');
       }
+      if (isMove) {
+        if (base.itemMoveSupported === false) {
+          throw new Error('Update the Google Sheets connection script to move items between categories.');
+        }
+        const destinationItems = base.itemsByCategory[destinationCategory];
+        if (!destinationItems || !base.categories.some(entry => entry.category === destinationCategory)) {
+          throw new Error('Choose a category that is still available.');
+        }
+        const destinationRowIndex = getCategoryCapacity(destinationCategory, destinationItems).nextRowIndex;
+        if (destinationRowIndex === undefined) {
+          throw new Error(`"${destinationCategory}" is full. Choose another category.`);
+        }
+        return [{ type: 'moveItem', category, rowIndex, destinationCategory, destinationRowIndex, ...values }];
+      }
       return [{ type: 'item', category, rowIndex, ...values }];
     });
+    if (isMove && activeTab === 'inventory') handleSelectCategory(destinationCategory);
     setEditingItem(null);
   };
 
@@ -652,6 +673,9 @@ export default function App() {
       </SafeAreaProvider>
     );
   }
+
+  const moveUpgradeRequired = syncState?.error?.code === 'upgrade_required' &&
+    syncState.pending[0]?.operations.some(operation => operation.type === 'moveItem') === true;
 
   return (
     <SafeAreaProvider>
@@ -852,6 +876,11 @@ export default function App() {
           visible={addItemModalVisible}
           item={editingItem}
           category={editingItem?.category ?? selectedCategory}
+          categories={categories.map(entry => entry.category)}
+          unavailableCategories={categories.filter(entry =>
+            getCategoryCapacity(entry.category, itemsByCategory[entry.category] ?? []).isFull
+          ).map(entry => entry.category)}
+          categoryMoveUpgradeRequired={syncState?.snapshot.itemMoveSupported === false || moveUpgradeRequired}
           onClose={() => {
             setAddItemModalVisible(false);
             setEditingItem(null);
@@ -859,7 +888,8 @@ export default function App() {
           onSave={handleSaveItem}
           onDelete={handleDeleteItem}
           purchases={purchases}
-          purchaseUpgradeRequired={purchaseUpgradeRequired || syncState?.error?.code === 'upgrade_required'}
+          purchaseUpgradeRequired={purchaseUpgradeRequired ||
+            (!moveUpgradeRequired && syncState?.error?.code === 'upgrade_required')}
           purchaseEditUpgradeRequired={syncState?.snapshot.purchaseEditingSupported === false}
           purchaseUnitAndDeleteUpgradeRequired={syncState?.snapshot.purchaseUnitAndDeleteSupported === false}
           onRecordPurchase={handleRecordPurchase}

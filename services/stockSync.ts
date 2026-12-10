@@ -10,6 +10,10 @@ export type StockOperation =
       type: 'item'; category: string; rowIndex: number; name: string; unit: string;
       maxLimit: number; minLimit: number; currentStock: number;
     }
+  | {
+      type: 'moveItem'; category: string; rowIndex: number; destinationCategory: string; destinationRowIndex: number;
+      name: string; unit: string; maxLimit: number; minLimit: number; currentStock: number;
+    }
   | { type: 'delete'; category: string; rowIndex: number }
   | { type: 'category'; categoryName: string; dashboardRow: number }
   | { type: 'purchase'; purchase: StockPurchase }

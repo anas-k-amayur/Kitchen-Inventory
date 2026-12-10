@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inventory_widget_name">Kitchen Inventory</string>
+    <string name="inventory_widget_description">Dashboard, inventory, and restock from your kitchen.</string>
+    <string name="inventory_widget_dashboard_label">Dashboard</string>
+    <string name="inventory_widget_inventory_label">Inventory</string>
+    <string name="inventory_widget_restock_label">Restock</string>
+    <string name="inventory_widget_show_card">Show %1$s</string>
+    <string name="inventory_widget_selected_card">%1$s, selected</string>
+    <string name="inventory_widget_empty">Open app to load stock</string>
+    <string name="inventory_widget_more">+%1$d more</string>
+</resources>

@@ -15,15 +15,18 @@ import { Ionicons } from '@expo/vector-icons';
 import { Colors, BorderRadius, Typography, Spacing } from '../constants/theme';
 import { InventoryItem, StockPurchase } from '../types';
 import { UNIT_OPTIONS, DEFAULT_UNIT } from '../constants/units';
-import { formatStockValue } from '../utils/smartStepper';
 import { PurchaseDetails, PurchaseHistory } from '../components/PurchaseHistory';
 
 interface AddEditItemModalProps {
   visible: boolean;
   item: InventoryItem | null; // null if adding new item
   category: string;
+  categories: readonly string[];
+  unavailableCategories?: readonly string[];
+  categoryMoveUpgradeRequired?: boolean;
   onClose: () => void;
   onSave: (data: {
+    category: string;
     name: string;
     unit: string;
     maxLimit: number;
@@ -44,6 +47,9 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
   visible,
   item,
   category,
+  categories,
+  unavailableCategories = [],
+  categoryMoveUpgradeRequired = false,
   onClose,
   onSave,
   onDelete,
@@ -55,6 +61,8 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
   onEditPurchase,
   onDeletePurchase,
 }) => {
+  const originalCategory = item?.category ?? category;
+  const [selectedCategory, setSelectedCategory] = useState(originalCategory);
   const [name, setName] = useState('');
   const [unit, setUnit] = useState(DEFAULT_UNIT);
   const [isCustomUnit, setIsCustomUnit] = useState(false);
@@ -65,6 +73,9 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSavingPurchase, setIsSavingPurchase] = useState(false);
   const busy = isSubmitting || isSavingPurchase;
+  const categoryOptions = categories.includes(originalCategory)
+    ? categories
+    : [originalCategory, ...categories];
 
   const savePurchase = async (action: () => Promise<void>) => {
     setIsSavingPurchase(true);
@@ -74,6 +85,10 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
       setIsSavingPurchase(false);
     }
   };
+
+  useEffect(() => {
+    setSelectedCategory(originalCategory);
+  }, [item?.id, originalCategory, visible]);
 
   useEffect(() => {
     if (item) {
@@ -86,9 +101,9 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
         setIsCustomUnit(true);
         setCustomUnitText(item.unit);
       }
-      setMaxLimit(formatStockValue(item.maxLimit));
-      setMinLimit(formatStockValue(item.minLimit));
-      setCurrentStock(formatStockValue(item.currentStock));
+      setMaxLimit(String(item.maxLimit));
+      setMinLimit(String(item.minLimit));
+      setCurrentStock(String(item.currentStock));
     } else {
       // New item defaults
       setName('');
@@ -102,6 +117,19 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
   }, [item, visible]);
 
   const handleSubmit = async () => {
+    if (busy) return;
+    const destination = item ? selectedCategory : category;
+    if (item && destination !== originalCategory) {
+      if (categoryMoveUpgradeRequired) {
+        Alert.alert('Move Item', 'Update the Google Sheets connection script to move items between categories.');
+        return;
+      }
+      if (!categories.includes(destination) || unavailableCategories.includes(destination)) {
+        Alert.alert('Move Item', 'Choose a category with an available item slot.');
+        return;
+      }
+    }
+
     const trimmedName = name.trim();
     if (!trimmedName) {
       Alert.alert('Validation Error', 'Item name is required.');
@@ -141,6 +169,7 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
     setIsSubmitting(true);
     try {
       await onSave({
+        category: destination,
         name: trimmedName,
         unit: finalUnit,
         maxLimit: max,
@@ -202,7 +231,7 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
                 {item ? 'Edit Food Item' : 'Add Food Item'}
               </Text>
               <Text style={styles.headerSubtitle}>
-                Category: <Text style={styles.bold}>{category}</Text> (Writes to Cols A:E)
+                {item ? 'Current category ' : 'Category '}<Text style={styles.bold}>{originalCategory}</Text>
               </Text>
             </View>
             <TouchableOpacity
@@ -228,6 +257,43 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
                 placeholderTextColor={Colors.textMuted}
               />
             </View>
+
+            {item && (
+              <View style={styles.formGroup}>
+                <Text style={styles.label}>Category</Text>
+                <View accessibilityRole="radiogroup" accessibilityLabel="Item category" style={styles.categoryPills}>
+                  {categoryOptions.map(option => {
+                    const checked = option === selectedCategory;
+                    const full = option !== originalCategory && unavailableCategories.includes(option);
+                    const disabled = busy || (option !== originalCategory && (full || categoryMoveUpgradeRequired));
+                    return (
+                      <TouchableOpacity
+                        key={option}
+                        accessibilityRole="radio"
+                        accessibilityLabel={full ? `${option}, full` : option}
+                        accessibilityState={{ checked, disabled }}
+                        disabled={disabled}
+                        onPress={() => setSelectedCategory(option)}
+                        style={[
+                          styles.unitPill,
+                          styles.categoryPill,
+                          checked && styles.unitPillSelected,
+                          disabled && !checked && styles.btnDisabled,
+                        ]}
+                      >
+                        {checked && <Ionicons name="checkmark" size={15} color={Colors.textLight} />}
+                        <Text style={[styles.unitPillText, styles.categoryPillText, checked && styles.unitPillTextSelected]}>
+                          {option}{full ? ' (Full)' : ''}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+                {categoryMoveUpgradeRequired && (
+                  <Text style={styles.hint}>Update the Google Sheets connection script to move items between categories.</Text>
+                )}
+              </View>
+            )}
 
             {/* Unit Selector */}
             <View style={styles.formGroup}>
@@ -477,6 +543,21 @@ const styles = StyleSheet.create({
     fontSize: Typography.fontSizes.xs,
     color: Colors.textMuted,
     marginTop: 4,
+  },
+  categoryPills: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.sm,
+  },
+  categoryPill: {
+    minHeight: 44,
+    maxWidth: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs,
+  },
+  categoryPillText: {
+    flexShrink: 1,
   },
   unitPillsRow: {
     flexDirection: 'row',

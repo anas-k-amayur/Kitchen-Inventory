@@ -23,6 +23,7 @@ export interface SheetSnapshotData {
   purchaseHistorySupported?: boolean;
   purchaseEditingSupported?: boolean;
   purchaseUnitAndDeleteSupported?: boolean;
+  itemMoveSupported?: boolean;
 }
 
 export interface ConflictCheckResult {

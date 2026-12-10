@@ -9,6 +9,7 @@ const PURCHASE_FORMAT = '1';
 const PURCHASE_COLUMNS = ['Purchase ID', 'Purchased at (UTC)', 'Category', 'Item', 'Unit',
   'Quantity', 'Total paid', 'Place', 'Category tab ID', 'Item row', 'Link status'];
 const PURCHASE_DATE_COLUMN = 1;
+const PURCHASE_CATEGORY_COLUMN = 2;
 const PURCHASE_UNIT_COLUMN = 4;
 const PURCHASE_QUANTITY_COLUMN = 5;
 const PURCHASE_TAB_ID_COLUMN = 8;
@@ -382,6 +383,7 @@ function readStockResponse_(connection) {
     purchases: stockPurchases_(state),
     purchaseEditingSupported: true,
     purchaseUnitAndDeleteSupported: true,
+    itemMoveSupported: true,
   };
 }
 
@@ -448,6 +450,10 @@ function planStockOperation_(state, operation, requests) {
     planStockPurchaseDelete_(state, operation, requests);
     return;
   }
+  if (operation.type === 'moveItem') {
+    planStockItemMove_(state, operation, requests);
+    return;
+  }
 
   const { type, category, rowIndex } = operation;
   const target = state.categoryStates.get(category);
@@ -466,27 +472,15 @@ function planStockOperation_(state, operation, requests) {
   }
   if (type === 'delete') {
     archiveStockPurchases_(state.history, target.sheetId, rowIndex, requests);
-    target.editable[row] = Array(5).fill(null);
-    target.rows[row][0] = null;
-    requests.push(clearStockRows_(target.sheetId, rowIndex, 1));
+    clearStockItem_(target, rowIndex, requests);
     return;
   }
   if (type === 'item') {
-    const name = stockText_(operation.name, 200, 'Item name');
-    const unit = stockText_(operation.unit, 80, 'Unit');
-    const max = stockNumber_(operation.maxLimit);
-    const min = stockNumber_(operation.minLimit);
-    const current = stockNumber_(operation.currentStock);
-    if (max <= 0 || min > max) {
-      stockFail_('invalid_request', 'Maximum stock must be positive and at least the minimum stock.');
-    }
+    const values = stockItemFields_(operation);
     if (!stockLabel_(target.rows[row][0])) {
       archiveStockPurchases_(state.history, target.sheetId, rowIndex, requests);
     }
-    target.editable[row] = [name, unit, max, min, current];
-    target.rows[row][0] = name;
-    target.rows[row][1] = unit;
-    requests.push(writeStockRow_(target.sheetId, rowIndex, 0, target.editable[row]));
+    writeStockItem_(target, rowIndex, values, requests);
     return;
   }
   stockFail_('invalid_request', 'The stock operation is unknown.');
@@ -533,6 +527,58 @@ function planStockCategory_(state, operation, requests) {
 
 function stockItemRow_(rowIndex) {
   return Number.isInteger(rowIndex) && rowIndex >= FIRST_ITEM_ROW && rowIndex < FIRST_ITEM_ROW + ITEM_COUNT;
+}
+
+function stockItemFields_(operation) {
+  const name = stockText_(operation.name, 200, 'Item name');
+  const unit = stockText_(operation.unit, 80, 'Unit');
+  const max = stockNumber_(operation.maxLimit);
+  const min = stockNumber_(operation.minLimit);
+  const current = stockNumber_(operation.currentStock);
+  if (max <= 0 || min > max) {
+    stockFail_('invalid_request', 'Maximum stock must be positive and at least the minimum stock.');
+  }
+  return [name, unit, max, min, current];
+}
+
+function writeStockItem_(category, rowIndex, values, requests) {
+  const row = rowIndex - FIRST_ITEM_ROW;
+  category.editable[row] = values;
+  category.rows[row].splice(0, values.length, ...values);
+  requests.push(writeStockRow_(category.sheetId, rowIndex, 0, values));
+}
+
+function clearStockItem_(category, rowIndex, requests) {
+  const row = rowIndex - FIRST_ITEM_ROW;
+  category.editable[row] = Array(5).fill(null);
+  category.rows[row].fill(null, 0, 5);
+  requests.push(clearStockRows_(category.sheetId, rowIndex, 1));
+}
+
+function planStockItemMove_(state, operation, requests) {
+  const { category, rowIndex, destinationCategory, destinationRowIndex } = operation;
+  const source = state.categoryStates.get(category);
+  const destination = state.categoryStates.get(destinationCategory);
+  if (!source || !destination || source.sheetId === destination.sheetId ||
+      !stockItemRow_(rowIndex) || !stockItemRow_(destinationRowIndex)) {
+    stockFail_('invalid_request', 'Choose two different inventory categories with valid item rows.');
+  }
+  if (!stockLabel_(source.rows[rowIndex - FIRST_ITEM_ROW][0])) {
+    stockFail_('invalid_request', 'The source inventory row is empty.');
+  }
+  const row = destinationRowIndex - FIRST_ITEM_ROW;
+  const occupied = value => value !== null && value !== '';
+  if (destination.editable[row].some(occupied) || destination.rows[row].slice(0, 5).some(occupied)) {
+    stockFail_('invalid_request', 'The destination inventory row already contains data.');
+  }
+
+  const values = stockItemFields_(operation);
+  archiveStockPurchases_(state.history, destination.sheetId, destinationRowIndex, requests);
+  writeStockItem_(destination, destinationRowIndex, values, requests);
+  clearStockItem_(source, rowIndex, requests);
+  moveStockPurchases_(state.history, source.sheetId, rowIndex, {
+    category: destinationCategory, sheetId: destination.sheetId, rowIndex: destinationRowIndex,
+  }, requests);
 }
 
 function stockPurchaseLinked_(rowIndex, status, category) {
@@ -665,11 +711,28 @@ function planPurchaseTab_(state, requests) {
 
 function archiveStockPurchases_(history, sheetId, rowIndex, requests) {
   history.rows.forEach((row, index) => {
-    if (row[PURCHASE_TAB_ID_COLUMN] !== sheetId || row[PURCHASE_ITEM_ROW_COLUMN] !== rowIndex ||
-        row[PURCHASE_STATUS_COLUMN] !== PURCHASE_ACTIVE) return;
+    if (!stockPurchaseAt_(row, sheetId, rowIndex)) return;
     row[PURCHASE_STATUS_COLUMN] = PURCHASE_ARCHIVED;
     requests.push(writeStockRow_(history.sheetId, index + 2, PURCHASE_STATUS_COLUMN, [PURCHASE_ARCHIVED]));
   });
+}
+
+function moveStockPurchases_(history, sheetId, rowIndex, destination, requests) {
+  history.rows.forEach((row, index) => {
+    if (!stockPurchaseAt_(row, sheetId, rowIndex)) return;
+    row[PURCHASE_CATEGORY_COLUMN] = destination.category;
+    row[PURCHASE_TAB_ID_COLUMN] = destination.sheetId;
+    row[PURCHASE_ITEM_ROW_COLUMN] = destination.rowIndex;
+    requests.push(
+      writeStockRow_(history.sheetId, index + 2, PURCHASE_CATEGORY_COLUMN, [destination.category]),
+      writeStockRow_(history.sheetId, index + 2, PURCHASE_TAB_ID_COLUMN, [destination.sheetId, destination.rowIndex]),
+    );
+  });
+}
+
+function stockPurchaseAt_(row, sheetId, rowIndex) {
+  return row[PURCHASE_TAB_ID_COLUMN] === sheetId && row[PURCHASE_ITEM_ROW_COLUMN] === rowIndex &&
+    row[PURCHASE_STATUS_COLUMN] === PURCHASE_ACTIVE;
 }
 
 function nextStockSheetId_(layout) {

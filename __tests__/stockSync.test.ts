@@ -266,3 +266,67 @@ test('syncs a buying-unit change and purchase deletion without changing inventor
   expect(await open().flush()).toMatchObject({ revision: '2', pending: [], snapshot: { purchases: [updatedPurchase] } });
   expect(transport.commit).toHaveBeenCalledWith({ revision: '1', requestId: 'request-1', operations });
 });
+
+const moveItem: StockOperation = {
+  type: 'moveItem', category: 'Flour', rowIndex: 7, destinationCategory: 'Pantry', destinationRowIndex: 8,
+  name: 'Whole-wheat flour', unit: 'g', maxLimit: 3000, minLimit: 1000, currentStock: 500,
+};
+const pantryItem = { ...purchaseInventory.itemsByCategory.Flour[0], id: 'Pantry_9', category: 'Pantry', rowIndex: 9 };
+const categoryStats = {
+  totalItems: 1, okCount: 1, belowMinCount: 0, aboveMaxCount: 0,
+  percentHealthy: 1, avgPercentOfMax: 0.4, categoryHealth: 'All Optimal',
+};
+const moveInventory = {
+  ...purchaseInventory,
+  categories: [
+    { ...categoryStats, category: 'Flour', rowIndex: 10 },
+    { ...categoryStats, category: 'Pantry', rowIndex: 11 },
+  ],
+  itemsByCategory: { ...purchaseInventory.itemsByCategory, Pantry: [pantryItem] },
+};
+
+test('moves stock and linked purchase history offline and retries the same operation after the bridge is upgraded', async () => {
+  const { open, transport } = setup();
+  const archived = { ...purchase, id: 'archived', rowIndex: 0 };
+  const unrelated = { ...purchase, id: 'pantry-purchase', category: 'Pantry', rowIndex: 9 };
+  const originalPurchases = [purchase, archived, unrelated];
+  const movedPurchases = [{ ...purchase, category: 'Pantry', rowIndex: 8 }, archived, unrelated];
+  transport.read.mockResolvedValueOnce({ ...moveInventory, revision: '1', purchases: originalPurchases });
+
+  const sync = open();
+  const before = await sync.refresh();
+  const edited = await sync.enqueueEdit(base => ({
+    operations: [moveItem], snapshot: applyStockOperations(base, [moveItem]),
+  }));
+  expect(before.snapshot.purchases).toEqual(originalPurchases);
+  expect(before.snapshot.itemsByCategory).toEqual(moveInventory.itemsByCategory);
+  expect(edited.snapshot.purchases).toEqual(movedPurchases);
+  expect(edited.snapshot.itemsByCategory).toEqual({
+    Flour: [],
+    Pantry: [expect.objectContaining({
+      id: 'Pantry_8', category: 'Pantry', rowIndex: 8, name: 'Whole-wheat flour', unit: 'g',
+      maxLimit: 3000, minLimit: 1000, currentStock: 500, stockStatus: 'Below Min',
+    }), pantryItem],
+  });
+  expect(edited.snapshot.lowStock).toEqual([expect.objectContaining({ category: 'Pantry', sheetRowIndex: 8 })]);
+
+  transport.commit.mockRejectedValueOnce(Object.assign(new Error('Update the bridge'), { code: 'upgrade_required' }));
+  const blocked = await sync.flush();
+  expect(blocked).toMatchObject({ retryAt: null, pending: [{ operations: [moveItem] }] });
+  const reopened = open();
+  expect(await reopened.getState()).toEqual(blocked);
+  expect(await reopened.flush()).toMatchObject({ revision: '2', pending: [], snapshot: { purchases: movedPurchases } });
+  expect(transport.commit.mock.calls[1]).toEqual(transport.commit.mock.calls[0]);
+});
+
+test.each([
+  [{ rowIndex: 8 }, 'This item has changed'],
+  [{ destinationCategory: 'Flour' }, 'Choose a different inventory category'],
+  [{ destinationCategory: 'Missing' }, 'Choose a different inventory category'],
+  [{ destinationRowIndex: 9 }, 'The destination slot is unavailable'],
+  [{ destinationRowIndex: 19 }, 'The destination slot is unavailable'],
+] as const)('refuses an unavailable source or destination when moving %o', (override, message) => {
+  const base = { ...snapshot(), ...moveInventory };
+  expect(() => applyStockOperations(base, [{ ...moveItem, ...override }])).toThrow(message);
+  expect(base.itemsByCategory).toEqual(moveInventory.itemsByCategory);
+});

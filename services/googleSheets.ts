@@ -49,6 +49,7 @@ export interface FullSheetDownloadResult {
   purchaseHistorySupported?: boolean;
   purchaseEditingSupported?: boolean;
   purchaseUnitAndDeleteSupported?: boolean;
+  itemMoveSupported?: boolean;
 }
 
 interface StockRemoteSnapshot extends FullSheetDownloadResult {
@@ -78,10 +79,12 @@ interface StockResponse {
   purchases?: unknown;
   purchaseEditingSupported?: unknown;
   purchaseUnitAndDeleteSupported?: unknown;
+  itemMoveSupported?: unknown;
 }
 
 const CONNECTION_REJECTED = 'The connection link is invalid or has been revoked. Ask the spreadsheet owner for the current link.';
 const PURCHASE_UPGRADE_REQUIRED = 'Ask the spreadsheet owner to update the kitchen Apps Script deployment, then retry syncing purchase changes.';
+const MOVE_UPGRADE_REQUIRED = 'Ask the spreadsheet owner to update the kitchen Apps Script deployment, then retry moving the item.';
 const LEGACY_STOCK_TARGET_ERROR = 'The update must target an inventory category and a row from 7 to 18.';
 const LEGACY_PURCHASE_UNIT_ERROR = 'The purchase item name or unit no longer matches the selected inventory row.';
 
@@ -192,6 +195,11 @@ export class GoogleSheetsService {
       return { revision: this.stockRevision(response) };
     } catch (error) {
       if (error instanceof StockConnectionError && error.code === 'invalid_request' &&
+        error.message === 'The stock operation is unknown.' &&
+        operations.some(operation => 'type' in operation && operation.type === 'moveItem')) {
+        throw new StockConnectionError('upgrade_required', MOVE_UPGRADE_REQUIRED);
+      }
+      if (error instanceof StockConnectionError && error.code === 'invalid_request' &&
         (error.message === 'The stock operation is unknown.' ||
           (operations.length === 1 && error.message === LEGACY_STOCK_TARGET_ERROR)) &&
         operations.some(operation => 'type' in operation &&
@@ -246,6 +254,7 @@ export class GoogleSheetsService {
       purchaseHistorySupported: purchases !== undefined,
       purchaseEditingSupported: response.purchaseEditingSupported === true,
       purchaseUnitAndDeleteSupported: response.purchaseUnitAndDeleteSupported === true,
+      itemMoveSupported: response.itemMoveSupported === true,
       ...(purchases ? { purchases } : {}),
     };
   }

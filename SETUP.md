@@ -27,7 +27,7 @@ The app expects a workbook with a `Dashboard` tab, category tabs, and a `Categor
 
 If you used the previous webhook or Google sign-in setup, connect again with a private link. For an existing public webhook, update the deployment to the new script version or archive the old deployment if you create a replacement. Check for any additional old deployments and archive those too.
 
-### Enable purchase history on an existing connection
+### Enable purchase history and category moves
 
 Replace the existing script's `Code.gs` with the [updated Code.gs](apps-script/Code.gs). In **Deploy**, select **Manage deployments**, edit the current web app deployment, select **New version**, and deploy. This keeps your private connection link valid. Then reopen Kitchen Inventory or pull to refresh.
 
@@ -36,6 +36,8 @@ Open an item's editor and scroll to **Price history**. Choose **Record purchase*
 Each entry shows its price per buying unit. For example, 1,000 paid for 5 L is 200 per L. The inventory card shows the latest purchase and its price per buying unit. The history calculates a separate quantity-weighted average for each buying unit. A purchase entry tracks spending while the stock controls manage the quantity on hand.
 
 The first synced purchase creates a **Purchase History** tab in the same workbook. Purchase entries wait in the device's sync queue when offline. If a separate tab in your workbook already uses that name, rename the existing tab before recording a purchase. When you delete an item in the app, its historical purchases remain in the sheet for reference.
+
+To move an item, open **Edit Item**, pick a different category with an available slot, and tap **Save Changes**. The item and its linked purchase history move together. When offline, the app queues the move and syncs it after reconnecting.
 
 ### Edits, retries, and conflicts
 
@@ -104,3 +106,5 @@ node --test apps-script/server.test.mjs
 To verify a deployment, connect two devices to a private test workbook. Save an offline stock adjustment, close and reopen the app, then reconnect and confirm the adjustment appears once. Edit the same starting inventory on both devices and confirm the second device keeps its local changes when the shared revision advances. Revoke the connection link and verify that the existing devices lose access to shared updates while retaining their saved copies.
 
 Record a backdated purchase using a different buying unit from the item's inventory unit. Confirm its date and price per buying unit. Edit the purchase, refresh the second device, and verify that both devices and the workbook show the corrected entry. Delete the entry in the app, refresh the second device, and confirm that the purchase disappears from both devices and the workbook.
+
+Move an item with purchases into a different category. Refresh the second device and verify that the item appears in the new category with the same purchase history.

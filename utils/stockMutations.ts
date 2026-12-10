@@ -1,5 +1,6 @@
 import { CategorySummary, InventoryItem } from '../types';
 import type { StockOperation } from '../services/stockSync';
+import { SHEET_CONSTANTS } from './rowMapper';
 import { recomputeDerivedSummaries, SheetSnapshotData } from './syncConflict';
 import { calculatePercentOfMax, calculateRestockQty, calculateStockStatus } from './statusCalculator';
 
@@ -73,14 +74,38 @@ export function applyStockOperations(
     if (operation.type === 'stock' && !existing) {
       throw new Error('This item has changed. Reopen it to update the stock.');
     }
+    let targetCategory = category;
+    let targetRowIndex = rowIndex;
+    let targetItems = items;
+    if (operation.type === 'moveItem') {
+      if (!existing) throw new Error('This item has changed. Reopen it before moving it.');
+      const { destinationCategory, destinationRowIndex } = operation;
+      const destinationItems = itemsByCategory[destinationCategory];
+      if (!destinationItems || destinationCategory === category) {
+        throw new Error('Choose a different inventory category.');
+      }
+      if (!Number.isInteger(destinationRowIndex) || destinationRowIndex < SHEET_CONSTANTS.ITEM_START_ROW ||
+        destinationRowIndex > SHEET_CONSTANTS.ITEM_END_ROW ||
+        destinationItems.some(item => item.rowIndex === destinationRowIndex)) {
+        throw new Error('The destination slot is unavailable. Choose an empty slot.');
+      }
+
+      itemsByCategory[category] = items.filter(item => item.rowIndex !== rowIndex);
+      purchases = purchases?.map(purchase => purchase.category === category && purchase.rowIndex === rowIndex
+        ? { ...purchase, category: destinationCategory, rowIndex: destinationRowIndex }
+        : purchase);
+      targetCategory = destinationCategory;
+      targetRowIndex = destinationRowIndex;
+      targetItems = destinationItems;
+    }
     const values = operation.type === 'stock'
       ? { ...existing!, currentStock: operation.newStock }
       : operation;
     const { name, unit, maxLimit, minLimit, currentStock } = values;
     const item: InventoryItem = {
-      id: `${category}_${rowIndex}`,
-      category,
-      rowIndex,
+      id: `${targetCategory}_${targetRowIndex}`,
+      category: targetCategory,
+      rowIndex: targetRowIndex,
       name,
       unit,
       maxLimit,
@@ -90,7 +115,7 @@ export function applyStockOperations(
       restockQty: calculateRestockQty(currentStock, minLimit, maxLimit),
       percentOfMax: calculatePercentOfMax(currentStock, maxLimit),
     };
-    itemsByCategory[category] = [...items.filter(value => value.rowIndex !== rowIndex), item]
+    itemsByCategory[targetCategory] = [...targetItems.filter(value => value.rowIndex !== targetRowIndex), item]
       .sort((a, b) => a.rowIndex - b.rowIndex);
   }
   return {

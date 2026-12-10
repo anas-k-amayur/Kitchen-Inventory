@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/inventory_widget_background"
+    android:orientation="vertical"
+    android:padding="6dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/inventory_widget_dashboard"
+            style="@style/InventoryWidgetTab"
+            android:layout_marginEnd="3dp"
+            android:background="@drawable/inventory_widget_active_tab"
+            android:contentDescription="@string/inventory_widget_dashboard_label"
+            android:text="@string/inventory_widget_dashboard_label"
+            android:textColor="@color/inventory_widget_active_tab_text" />
+
+        <Button
+            android:id="@+id/inventory_widget_inventory"
+            style="@style/InventoryWidgetTab"
+            android:layout_marginEnd="3dp"
+            android:text="@string/inventory_widget_inventory_label" />
+
+        <Button
+            android:id="@+id/inventory_widget_restock"
+            style="@style/InventoryWidgetTab"
+            android:text="@string/inventory_widget_restock_label" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/inventory_widget_summary"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:ellipsize="end"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:text="@string/inventory_widget_empty"
+        android:textColor="@color/inventory_widget_text"
+        android:textSize="15sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/inventory_widget_row_1"
+        style="@style/InventoryWidgetRow" />
+
+    <TextView
+        android:id="@+id/inventory_widget_row_2"
+        style="@style/InventoryWidgetRow" />
+
+    <TextView
+        android:id="@+id/inventory_widget_row_3"
+        style="@style/InventoryWidgetRow" />
+
+    <TextView
+        android:id="@+id/inventory_widget_row_4"
+        style="@style/InventoryWidgetRow" />
+</LinearLayout>

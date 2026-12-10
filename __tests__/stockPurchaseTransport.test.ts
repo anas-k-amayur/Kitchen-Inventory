@@ -34,7 +34,10 @@ test('parses detached purchase history and reports the bridge capabilities', asy
     .mockResolvedValueOnce({ ok: true, json: async () => ({ ...inventory, purchases: [], purchaseEditingSupported: true }) })
     .mockResolvedValueOnce({
       ok: true,
-      json: async () => ({ ...inventory, purchases: [], purchaseEditingSupported: true, purchaseUnitAndDeleteSupported: true }),
+      json: async () => ({
+        ...inventory, purchases: [], purchaseEditingSupported: true, purchaseUnitAndDeleteSupported: true,
+        itemMoveSupported: true,
+      }),
     });
   const service = new GoogleSheetsService();
 
@@ -42,15 +45,35 @@ test('parses detached purchase history and reports the bridge capabilities', asy
   expect(legacy.purchaseHistorySupported).toBe(false);
   expect(legacy.purchaseEditingSupported).toBe(false);
   expect(legacy.purchaseUnitAndDeleteSupported).toBe(false);
+  expect(legacy.itemMoveSupported).toBe(false);
   expect(legacy.purchases).toBeUndefined();
   await expect(service.readStockSnapshot(sheet)).resolves.toMatchObject({
     purchaseHistorySupported: true, purchaseEditingSupported: false, purchases: [purchase],
   });
   await expect(service.readStockSnapshot(sheet)).resolves.toMatchObject({
-    purchaseHistorySupported: true, purchaseEditingSupported: true, purchaseUnitAndDeleteSupported: false, purchases: [],
+    purchaseHistorySupported: true, purchaseEditingSupported: true, purchaseUnitAndDeleteSupported: false,
+    itemMoveSupported: false, purchases: [],
   });
   await expect(service.readStockSnapshot(sheet)).resolves.toMatchObject({
-    purchaseHistorySupported: true, purchaseEditingSupported: true, purchaseUnitAndDeleteSupported: true, purchases: [],
+    purchaseHistorySupported: true, purchaseEditingSupported: true, purchaseUnitAndDeleteSupported: true,
+    itemMoveSupported: true, purchases: [],
+  });
+});
+
+test('reports an upgrade for older move endpoints and preserves newer validation errors', async () => {
+  const unknown = { ok: false, code: 'invalid_request', message: 'The stock operation is unknown.' };
+  const occupied = { ok: false, code: 'invalid_request', message: 'The destination slot is unavailable.' };
+  global.fetch = jest.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => unknown })
+    .mockResolvedValueOnce({ ok: true, json: async () => occupied });
+  const service = new GoogleSheetsService();
+  const operations = [{ type: 'moveItem', category: 'Spices', rowIndex: 7, destinationCategory: 'Pantry', destinationRowIndex: 8 }];
+
+  await expect(service.commitStockOperations(sheet, revision, 'request-1', operations)).rejects.toMatchObject({
+    code: 'upgrade_required', message: expect.stringContaining('retry moving the item'),
+  });
+  await expect(service.commitStockOperations(sheet, revision, 'request-1', operations)).rejects.toMatchObject({
+    code: occupied.code, message: occupied.message,
   });
 });
 

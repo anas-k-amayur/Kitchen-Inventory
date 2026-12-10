@@ -185,7 +185,16 @@ function workbook() {
     post: request => context.doPost({ postData: { contents: JSON.stringify({ token, ...request }) } }),
     hasTab: tab => sheets.some(sheet => sheet.title === tab),
     rename: (tab, title) => { sheets.find(sheet => sheet.title === tab).title = title; },
-    edit: (tab, row, column, value) => { sheets.find(sheet => sheet.title === tab).rows[row - 1][column] = cell(value); },
+    edit: (tab, row, column, value) => {
+      const sheet = sheets.find(candidate => candidate.title === tab);
+      (sheet.rows[row - 1] ||= [])[column] = cell(value);
+    },
+    formula: (tab, row, column, value) => {
+      const sheet = sheets.find(candidate => candidate.title === tab);
+      (sheet.rows[row - 1] ||= [])[column] = {
+        userEnteredValue: { formulaValue: value }, effectiveValue: { stringValue: 'OK' },
+      };
+    },
   };
 }
 
@@ -523,4 +532,110 @@ test('rejects deletion of missing or archived purchases without changing the wor
   assert.equal(commit(archived.revision, 'purchase_delete_archived', deletion).code, 'invalid_request');
   assert.deepEqual(fixture.post({ action: 'read' }).purchases, [{ ...purchase, rowIndex: 0 }]);
   assert.equal(fixture.updates, 3);
+});
+
+test('moves edited stock and active purchases atomically, keeping worksheet formulas and archived links', () => {
+  const fixture = workbook();
+  fixture.setup();
+  const destinationCategory = "Baker's Pantry";
+  const move = { type: 'moveItem', category: 'Spices', rowIndex: 7, destinationCategory, destinationRowIndex: 8,
+    name: ' =1+2 ', unit: ' kg ', maxLimit: 40, minLimit: 4, currentStock: 13 };
+  const commit = (requestId, revision, ...operations) => fixture.post({ action: 'commit', requestId, revision, operations });
+  const initial = fixture.post({ action: 'read' });
+  assert.equal(initial.itemMoveSupported, true);
+  const started = commit('stock_move_setup_001', initial.revision,
+    { type: 'category', categoryName: destinationCategory, dashboardRow: 11 },
+    { type: 'purchase', purchase });
+  assert.equal(started.ok, true);
+
+  const pepper = { ...item, name: 'Pepper', currentStock: 70 };
+  const first = { ...purchase, id: '928eb7c6-6f3b-4ba5-a1ba-1fd0d07c6c05', unit: 'box', quantity: 2 };
+  const second = { ...purchase, id: '6c41a3d9-5f0b-4432-852c-519826cca829', purchasedAt: '2026-12-05T12:00:00.000Z' };
+  const orphan = { ...purchase, id: '82f5e0e8-8a35-4176-aa18-9bdc5f7d8386', category: destinationCategory,
+    rowIndex: 8, name: 'Flour', unit: 'bag' };
+  const setup = commit('stock_move_setup_002', started.revision,
+    { type: 'delete', category: 'Spices', rowIndex: 7 }, pepper,
+    { ...item, category: destinationCategory, rowIndex: 8, name: 'Flour', unit: 'kg' },
+    ...[first, second, orphan].map(record => ({ type: 'purchase', purchase: record })));
+  assert.equal(setup.ok, true);
+
+  for (let column = 0; column < 5; column++) fixture.edit(destinationCategory, 8, column, null);
+  fixture.formula(destinationCategory, 8, 5, '=IF(A8="","","OK")');
+  fixture.edit(destinationCategory, 8, 8, 'Unrelated destination data');
+  fixture.edit('Spices', 7, 8, 'Unrelated source data');
+  assert.equal(commit('stock_move_stale_001', setup.revision, move).code, 'conflict');
+  const before = fixture.post({ action: 'read' });
+  assert.deepEqual(before.purchases, [{ ...purchase, rowIndex: 0 }, first, second, { ...orphan, rowIndex: 0 }]);
+  assert.equal(fixture.query(purchaseTab, 5, 10).userEnteredValue.stringValue, 'Active');
+
+  const request = { action: 'commit', requestId: 'stock_move_attempt_001', revision: before.revision, operations: [move] };
+  fixture.rejectWrite = true;
+  assert.equal(fixture.post(request).code, 'unavailable');
+  assert.equal(fixture.post({ action: 'read' }).revision, before.revision);
+  assert.equal(fixture.query('Spices', 7, 0).userEnteredValue.stringValue, 'Pepper');
+  assert.equal(fixture.query(purchaseTab, 3, 2).userEnteredValue.stringValue, 'Spices');
+  assert.equal(fixture.query(receiptTab, 5, 0), undefined);
+
+  fixture.loseReply = true;
+  assert.equal(fixture.post(request).code, 'unavailable');
+  const after = fixture.post({ action: 'read' });
+  assert.deepEqual(after.itemsByCategory.Spices[0].slice(0, 5), [null, null, null, null, null]);
+  assert.deepEqual(after.itemsByCategory[destinationCategory][1].slice(0, 5), ['=1+2', 'kg', 40, 4, 13]);
+  assert.equal(fixture.query(destinationCategory, 8, 0).userEnteredValue.formulaValue, undefined);
+  assert.equal(fixture.query('Spices', 7, 5).userEnteredValue.formulaValue, '=IF(A7="","","OK")');
+  assert.equal(fixture.query(destinationCategory, 8, 5).userEnteredValue.formulaValue, '=IF(A8="","","OK")');
+  assert.equal(fixture.query('Spices', 7, 8).userEnteredValue.stringValue, 'Unrelated source data');
+  assert.equal(fixture.query(destinationCategory, 8, 8).userEnteredValue.stringValue, 'Unrelated destination data');
+  assert.deepEqual(after.purchases, [
+    { ...purchase, rowIndex: 0 },
+    { ...first, category: destinationCategory, rowIndex: 8 },
+    { ...second, category: destinationCategory, rowIndex: 8 },
+    { ...orphan, rowIndex: 0 },
+  ]);
+  assert.equal(fixture.query(purchaseTab, 2, 2).userEnteredValue.stringValue, 'Spices');
+  assert.equal(fixture.query(purchaseTab, 3, 2).userEnteredValue.stringValue, destinationCategory);
+  assert.equal(fixture.query(purchaseTab, 3, 9).userEnteredValue.numberValue, 8);
+  assert.equal(fixture.query(purchaseTab, 5, 10).userEnteredValue.stringValue, 'Archived');
+  assert.equal(fixture.query(receiptTab, 5, 0).userEnteredValue.stringValue, request.requestId);
+  assert.deepEqual(fixture.post(request), { ok: true, revision: after.revision });
+  assert.equal(fixture.updates, 4);
+});
+
+test('rejects invalid or occupied move targets and can move stock without creating purchase history', () => {
+  const fixture = workbook();
+  fixture.setup();
+  const initial = fixture.post({ action: 'read' });
+  const destinationCategory = 'Pantry';
+  const prepared = fixture.post({ action: 'commit', requestId: 'stock_move_setup_003', revision: initial.revision, operations: [
+    { type: 'category', categoryName: destinationCategory, dashboardRow: 11 },
+    { ...item, category: destinationCategory, name: 'Flour' },
+  ] });
+  assert.equal(prepared.ok, true);
+  fixture.edit(destinationCategory, 8, 4, 0);
+  fixture.formula(destinationCategory, 10, 0, '=""');
+  const { revision } = fixture.post({ action: 'read' });
+  const move = { ...item, type: 'moveItem', destinationCategory, destinationRowIndex: 9 };
+  const variants = [
+    { destinationCategory: 'Spices' }, { destinationCategory: 'Other data' }, { rowIndex: 8 },
+    { destinationRowIndex: 6 }, { destinationRowIndex: 7 }, { destinationRowIndex: 8 },
+    { destinationRowIndex: 10 }, { minLimit: 201 }, { unit: '' },
+  ];
+  for (const fields of variants) {
+    const rejected = fixture.post({ action: 'commit', revision, requestId: 'stock_move_attempt_002', operations: [
+      { ...move, ...fields },
+    ] });
+    assert.equal(rejected.code, 'invalid_request', JSON.stringify(fields));
+  }
+  assert.equal(fixture.updates, 2);
+  assert.equal(fixture.query('Spices', 7, 0).userEnteredValue.stringValue, 'Pepper');
+  assert.equal(fixture.query(destinationCategory, 7, 0).userEnteredValue.stringValue, 'Flour');
+  assert.equal(fixture.query(destinationCategory, 8, 4).userEnteredValue.numberValue, 0);
+  assert.equal(fixture.query(destinationCategory, 10, 0).userEnteredValue.formulaValue, '=""');
+  assert.equal(fixture.query(destinationCategory, 9, 0)?.userEnteredValue, undefined);
+
+  const moved = fixture.post({ action: 'commit', revision, requestId: 'stock_move_attempt_002', operations: [move] });
+  assert.equal(moved.ok, true);
+  assert.equal(fixture.post({ action: 'read' }).revision, moved.revision);
+  assert.equal(fixture.query(destinationCategory, 9, 0).userEnteredValue.stringValue, 'Salt');
+  assert.equal(fixture.hasTab(purchaseTab), false);
 });
