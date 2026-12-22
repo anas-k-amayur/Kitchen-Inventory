@@ -130,3 +130,62 @@ test('maps the old inventory-unit restriction to the purchase upgrade notice', a
     { type: 'purchase', purchase: { ...purchase, unit: 'bag' } },
   ])).rejects.toMatchObject({ code: 'upgrade_required' });
 });
+
+const groupId = 'cf22f3b5-2217-4661-9615-cbf3e741f8fc';
+const group = { id: groupId, name: 'Cooking oil' };
+const plannedInventory = {
+  ...inventory,
+  categories: [['Pantry', 2, 0, 2, 0, 0, 0, 'Restock Needed']],
+  itemsByCategory: {
+    Pantry: [
+      ['Sunflower oil', 'L', 3, 1, 0.25, 'Below Min', 2.75, 0.08, 1, 'emergency', groupId],
+      ['Coconut oil', 'L', 3, 1, 0.5, 'Below Min', 2.5, 0.17, 2],
+    ],
+  },
+};
+
+test('loads group metadata from the current endpoint and defaults old items to independent normal restocking', async () => {
+  const supported = { ...plannedInventory, restockPlanningSupported: true, substituteGroups: [group] };
+  global.fetch = jest.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => plannedInventory })
+    .mockResolvedValueOnce({ ok: true, json: async () => supported });
+  const service = new GoogleSheetsService();
+
+  const legacy = await service.readStockSnapshot(sheet);
+  expect(legacy.restockPlanningSupported).toBe(false);
+  expect(legacy.substituteGroups).toEqual([]);
+  expect(legacy.itemsByCategory.Pantry[0].restockPriority).toBeUndefined();
+  expect(legacy.itemsByCategory.Pantry[0].substituteGroupId).toBeUndefined();
+
+  const snapshot = await service.readStockSnapshot(sheet);
+  expect(snapshot.restockPlanningSupported).toBe(true);
+  expect(snapshot.substituteGroups).toEqual([group]);
+  expect(snapshot.itemsByCategory.Pantry[0]).toMatchObject({ restockPriority: 'emergency', substituteGroupId: groupId });
+  expect(snapshot.itemsByCategory.Pantry[1].restockPriority).toBeUndefined();
+  expect(snapshot.itemsByCategory.Pantry[1].substituteGroupId).toBeUndefined();
+});
+
+test.each(['item', 'setRestockSettings'])('checks that an endpoint supports planning before sending a %s metadata edit', async type => {
+  const updatedRevision = 'b'.repeat(64);
+  const fetchSpy = jest.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => inventory })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ ...inventory, restockPlanningSupported: true }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, revision: updatedRevision }) });
+  global.fetch = fetchSpy;
+  const service = new GoogleSheetsService();
+  const operations = [{ type, category: 'Pantry', rowIndex: 7, substituteGroupId: null }];
+
+  await expect(service.commitStockOperations(sheet, revision, 'restock-1', operations)).rejects.toMatchObject({ code: 'upgrade_required' });
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  await expect(service.commitStockOperations(sheet, revision, 'restock-1', operations)).resolves.toEqual({ revision: updatedRevision });
+  expect(fetchSpy.mock.calls.map(([, options]) => JSON.parse(options.body).action)).toEqual(['read', 'read', 'commit']);
+});
+
+test('rejects malformed or duplicate group records from a connected worksheet', async () => {
+  const duplicateName = { id: '5b13aa83-becf-4617-a7db-9690ab11d539', name: 'cooking oil' };
+  const response = { ...inventory, restockPlanningSupported: true, substituteGroups: [group, duplicateName] };
+  global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => response });
+  await expect(new GoogleSheetsService().readStockSnapshot(sheet)).rejects.toMatchObject({
+    code: 'unavailable', message: expect.stringContaining('invalid substitute groups'),
+  });
+});

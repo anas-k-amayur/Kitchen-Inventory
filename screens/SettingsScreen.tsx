@@ -13,7 +13,6 @@ import * as Clipboard from 'expo-clipboard';
 import { Colors, BorderRadius, Typography, Spacing } from '../constants/theme';
 import { ConnectedSheet, UserAccount, UserSettings } from '../types';
 import { StorageService } from '../services/storage';
-import { NotificationService } from '../services/notifications';
 import { deleteStockCredential } from '../services/stockConnection';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -43,7 +42,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [lowStockAlerts, setLowStockAlerts] = useState(settings.lowStockAlerts);
   const [overstockAlerts, setOverstockAlerts] = useState(settings.overstockAlerts);
   const [dailyDigest, setDailyDigest] = useState(settings.dailyDigest);
-  const [digestTime, setDigestTime] = useState(settings.dailyDigestTime || '09:00');
+  const digestTime = settings.dailyDigestTime || '09:00';
 
   const handleToggleLowAlerts = async (val: boolean) => {
     setLowStockAlerts(val);
@@ -58,7 +57,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const handleToggleDailyDigest = async (val: boolean) => {
     setDailyDigest(val);
     await onUpdateSettings({ dailyDigest: val });
-    await NotificationService.scheduleDailyDigest(digestTime, val);
   };
 
   const handleCopyLink = async () => {
@@ -273,7 +271,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <View style={{ flex: 1, marginRight: 12 }}>
               <Text style={styles.settingLabel}>Daily Restock Digest</Text>
               <Text style={styles.settingHelp}>
-                Check sheet in background at {digestTime} and summarize items to restock before shopping.
+                Get a summary at {digestTime} when supplies need restocking.
               </Text>
             </View>
             <Switch

@@ -27,9 +27,11 @@ The app expects a workbook with a `Dashboard` tab, category tabs, and a `Categor
 
 If you used the previous webhook or Google sign-in setup, connect again with a private link. For an existing public webhook, update the deployment to the new script version or archive the old deployment if you create a replacement. Check for any additional old deployments and archive those too.
 
-### Enable purchase history and category moves
+### Update an existing connection
 
 Replace the existing script's `Code.gs` with the [updated Code.gs](apps-script/Code.gs). In **Deploy**, select **Manage deployments**, edit the current web app deployment, select **New version**, and deploy. This keeps your private connection link valid. Then reopen Kitchen Inventory or pull to refresh.
+
+### Purchase history and category moves
 
 Open an item's editor and scroll to **Price history**. Choose **Record purchase**, enter the purchase date, quantity bought, buying unit, total price paid, and store or place, then save. The date defaults to today and accepts `YYYY-MM-DD`. The buying unit starts with the inventory unit, and you can change it. For example, track stock in pieces and record a purchase in kilograms. Tap **Edit** on a purchase to correct its details, including its buying unit. Tap its wastebasket and confirm to remove it from the history.
 
@@ -38,6 +40,14 @@ Each entry shows its price per buying unit. For example, 1,000 paid for 5 L is 2
 The first synced purchase creates a **Purchase History** tab in the same workbook. Purchase entries wait in the device's sync queue when offline. If a separate tab in your workbook already uses that name, rename the existing tab before recording a purchase. When you delete an item in the app, its historical purchases remain in the sheet for reference.
 
 To move an item, open **Edit Item**, pick a different category with an available slot, and tap **Save Changes**. The item and its linked purchase history move together. When offline, the app queues the move and syncs it after reconnecting.
+
+### Restock priorities and substitute groups
+
+Existing items start at **Normal** and restock independently. In **Add/Edit Item**, choose a priority and an optional substitute group. Open **Restock → Manage Groups** to create, rename, or delete groups and change which items belong to them.
+
+In the Restock checklist, open a **Buy Any One** card and choose **Restock** beside the item you bought. Enter the receipt details and the quantity added in the item's inventory unit. The group clears when an eligible alternative reaches its minimum. A partial restock can leave the group active.
+
+The first synced custom restock setting creates the hidden, protected `_stock_list_restock_plan` tab in the workbook. Leave that tab intact. The app keeps existing formulas and purchase history and saves offline restock changes in the same queue as other stock edits. Workbook formulas still report physical stock levels. The app, its Android widget, and reminders calculate shopping requirements using the restock settings.
 
 ### Edits, retries, and conflicts
 

@@ -16,6 +16,7 @@ import { Ionicons } from '@expo/vector-icons';
 interface DashboardScreenProps {
   kpis: DashboardKPIs;
   categories: CategorySummary[];
+  restockCount: number;
   isRefreshing: boolean;
   onRefresh: () => void;
   onSelectCategory: (categoryName: string) => void;
@@ -27,6 +28,7 @@ interface DashboardScreenProps {
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   kpis,
   categories,
+  restockCount,
   isRefreshing,
   onRefresh,
   onSelectCategory,
@@ -74,7 +76,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               <KpiCard
                 title="Below Min"
                 value={kpis.belowMin}
-                subtitle="Restock needed"
+                subtitle="Items below their limits"
                 type="belowMin"
               />
               <KpiCard
@@ -88,7 +90,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         </View>
 
         {/* Low Stock Urgent Alert Banner */}
-        {kpis.belowMin > 0 && (
+        {restockCount > 0 && (
           <TouchableOpacity
             style={styles.alertBanner}
             onPress={onNavigateToShoppingList}
@@ -99,7 +101,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.alertTitle}>
-                {kpis.belowMin} {kpis.belowMin === 1 ? 'item is' : 'items are'} below minimum limit!
+                {restockCount} to buy
               </Text>
               <Text style={styles.alertSubtitle}>
                 Tap to open shopping restock checklist

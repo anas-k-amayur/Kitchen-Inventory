@@ -13,6 +13,9 @@ const replacementToken = 'b'.repeat(43);
 const item = { type: 'item', category: 'Spices', rowIndex: 7, name: 'Salt', unit: 'g',
   minLimit: 20, maxLimit: 200, currentStock: 50 };
 const purchaseTab = 'Purchase History';
+const restockTab = '_stock_list_restock_plan';
+const groupId = 'a32a715e-59c4-47d0-9194-9e3663716b17';
+const otherGroupId = 'e57686eb-66c2-4be8-aef4-a1771535ca33';
 const purchase = { id: 'c27aa462-2615-4c6e-b881-88ef243690a3', category: 'Spices', rowIndex: 7,
   name: 'Pepper', unit: 'g', purchasedAt: '2026-12-02T07:10:00.000Z', quantity: 100, price: 4.25, place: '=1+2' };
 const purchaseEdit = { type: 'editPurchase', id: purchase.id, purchasedAt: '2026-11-28T12:00:00.000Z',
@@ -638,4 +641,170 @@ test('rejects invalid or occupied move targets and can move stock without creati
   assert.equal(fixture.post({ action: 'read' }).revision, moved.revision);
   assert.equal(fixture.query(destinationCategory, 9, 0).userEnteredValue.stringValue, 'Salt');
   assert.equal(fixture.hasTab(purchaseTab), false);
+});
+
+test('saves and removes substitute groups and priorities without changing category-sheet columns', () => {
+  const fixture = workbook();
+  fixture.setup();
+  fixture.edit('Spices', 7, 9, 'Owner note in J');
+  fixture.formula('Spices', 7, 10, '=2+3');
+  const commit = (revision, requestId, ...operations) => fixture.post({ action: 'commit', revision, requestId, operations });
+  const before = fixture.post({ action: 'read' });
+  assert.equal(before.restockPlanningSupported, true);
+  assert.deepEqual(before.substituteGroups, []);
+  assert.equal(before.itemsByCategory.Spices[0].length, 9);
+  assert.equal(fixture.hasTab(restockTab), false);
+  const group = { type: 'saveGroup', id: groupId, name: '  Seasoning  ', create: true };
+  const priority = { ...item, restockPriority: 'emergency', substituteGroupId: groupId };
+  const alternative = { ...item, rowIndex: 8, name: 'Pepper', substituteGroupId: groupId };
+  const ignored = { ...item, rowIndex: 9, name: 'Oregano', restockPriority: 'notRequired', substituteGroupId: otherGroupId };
+  const saved = commit(before.revision, 'restock_options_setup', group, priority, alternative,
+    { ...group, id: otherGroupId, name: 'Herbs' }, ignored);
+  const current = fixture.post({ action: 'read' });
+  assert.deepEqual(saved, { ok: true, revision: current.revision });
+  assert.deepEqual(current.substituteGroups, [{ id: groupId, name: 'Seasoning' }, { id: otherGroupId, name: 'Herbs' }]);
+  assert.deepEqual(current.itemsByCategory.Spices.slice(0, 3).map(row => row.slice(9)),
+    [['emergency', groupId], ['normal', groupId], ['notRequired', otherGroupId]]);
+  assert.equal(fixture.query('Spices', 7, 9).userEnteredValue.stringValue, 'Owner note in J');
+  assert.equal(fixture.query('Spices', 7, 10).userEnteredValue.formulaValue, '=2+3');
+
+  fixture.rename(restockTab, 'Managed restock preferences');
+  const renamed = commit(current.revision, 'restock_options_update',
+    { type: 'saveGroup', id: groupId, name: 'Spice alternatives' },
+    { ...item, name: 'Sea salt' }, { type: 'stock', category: 'Spices', rowIndex: 7, newStock: 0 });
+  const updated = fixture.post({ action: 'read' });
+  assert.deepEqual(renamed, { ok: true, revision: updated.revision });
+  assert.equal(updated.substituteGroups[0].name, 'Spice alternatives');
+  assert.deepEqual(updated.itemsByCategory.Spices[0].slice(9), ['emergency', groupId]);
+
+  const deleted = commit(renamed.revision, 'restock_options_delete', { type: 'deleteGroup', id: groupId });
+  const after = fixture.post({ action: 'read' });
+  assert.deepEqual(deleted, { ok: true, revision: after.revision });
+  assert.deepEqual(after.substituteGroups, [{ id: otherGroupId, name: 'Herbs' }]);
+  assert.deepEqual(after.itemsByCategory.Spices.slice(0, 3).map(row => row.slice(9)),
+    [['emergency', null], [], ['notRequired', otherGroupId]]);
+  assert.equal(after.itemsByCategory.Spices[0][4], 0);
+  assert.equal(after.itemsByCategory.Spices[1][4], 50);
+  assert.equal(fixture.query('Spices', 7, 5).userEnteredValue.formulaValue, '=IF(A7="","","OK")');
+  assert.equal(commit(after.revision, 'restock_stale_group_rename', { type: 'saveGroup', id: groupId, name: 'Stale' }).code,
+    'invalid_request');
+});
+
+test('changes restock settings without writing any inventory cells', () => {
+  const fixture = workbook();
+  fixture.setup();
+  fixture.formula('Spices', 7, 4, '=SUM(50,20)');
+  const { revision } = fixture.post({ action: 'read' });
+  const plan = { type: 'setRestockSettings', category: 'Spices', rowIndex: 7 };
+  const receipt = fixture.post({ action: 'commit', revision, requestId: 'restock_settings_only_001', operations: [
+    { type: 'saveGroup', id: groupId, name: 'Seasoning', create: true },
+    { ...plan, restockPriority: 'emergency', substituteGroupId: groupId },
+    { ...plan, substituteGroupId: null },
+  ] });
+  const after = fixture.post({ action: 'read' });
+  assert.deepEqual(receipt, { ok: true, revision: after.revision });
+  assert.equal(fixture.query('Spices', 7, 4).userEnteredValue.formulaValue, '=SUM(50,20)');
+  assert.deepEqual(after.itemsByCategory.Spices[0].slice(9), ['emergency', null]);
+  const emptySlot = fixture.post({ action: 'commit', revision: after.revision,
+    requestId: 'restock_settings_empty_001', operations: [{ ...plan, rowIndex: 8, restockPriority: 'normal' }] });
+  assert.equal(emptySlot.code, 'invalid_request');
+});
+
+test('clears prior restock settings on slot reuse and carries them with an item move', () => {
+  const fixture = workbook();
+  fixture.setup();
+  const commit = (revision, requestId, ...operations) => fixture.post({ action: 'commit', revision, requestId, operations });
+  const before = fixture.post({ action: 'read' });
+  const priority = { ...item, restockPriority: 'notRequired', substituteGroupId: groupId };
+  const saved = commit(before.revision, 'restock_item_setup_001',
+    { type: 'saveGroup', id: groupId, name: 'Seasoning', create: true },
+    { type: 'category', categoryName: 'Pantry', dashboardRow: 11 }, priority,
+    { ...priority, rowIndex: 8, name: 'Pepper' });
+  const moved = commit(saved.revision, 'restock_item_move_001',
+    { ...item, type: 'moveItem', name: 'Finishing salt', destinationCategory: 'Pantry', destinationRowIndex: 7 },
+    { ...item, name: 'New item' });
+  const afterMove = fixture.post({ action: 'read' });
+  assert.deepEqual(moved, { ok: true, revision: afterMove.revision });
+  assert.deepEqual(afterMove.itemsByCategory.Pantry[0].slice(9), ['notRequired', groupId]);
+  assert.equal(afterMove.itemsByCategory.Spices[0].length, 9);
+
+  const deleted = commit(moved.revision, 'restock_item_delete_001',
+    { type: 'delete', category: 'Spices', rowIndex: 8 }, { ...item, rowIndex: 8, name: 'Pepper' },
+    { ...item, category: 'Pantry', name: 'Finishing salt', substituteGroupId: null });
+  const afterDelete = fixture.post({ action: 'read' });
+  assert.deepEqual(deleted, { ok: true, revision: afterDelete.revision });
+  assert.equal(afterDelete.itemsByCategory.Spices[1].length, 9);
+  assert.deepEqual(afterDelete.itemsByCategory.Pantry[0].slice(9), ['notRequired', null]);
+
+  fixture.edit('Pantry', 7, 0, 'Direct workbook replacement');
+  const manual = fixture.post({ action: 'read' });
+  assert.notEqual(manual.revision, deleted.revision);
+  assert.equal(manual.itemsByCategory.Pantry[0].length, 9);
+  const replaced = commit(manual.revision, 'restock_item_replaced_001',
+    { ...item, category: 'Pantry', name: 'Direct workbook replacement' });
+  assert.deepEqual(replaced, { ok: true, revision: fixture.post({ action: 'read' }).revision });
+  assert.equal(fixture.post({ action: 'read' }).itemsByCategory.Pantry[0].length, 9);
+});
+
+test('validates substitute group creation, assignments, and names before writing', () => {
+  const fixture = workbook();
+  fixture.setup();
+  const { revision } = fixture.post({ action: 'read' });
+  const group = { type: 'saveGroup', id: groupId, name: 'Choices', create: true };
+  const invalid = [
+    [{ ...group, id: 'invalid' }],
+    [{ ...group, name: ' '.repeat(10) }],
+    [{ ...group, name: 'x'.repeat(81) }],
+    [{ ...group, create: false }],
+    [{ ...group, create: 'true' }],
+    [group, { ...group, id: otherGroupId, name: 'cHOICES' }],
+    [group, { ...group, name: 'Other choice' }],
+    [{ ...item, restockPriority: null }],
+    [{ ...item, substituteGroupId: groupId }],
+    [{ type: 'deleteGroup', id: groupId }],
+    [{ type: 'category', categoryName: restockTab, dashboardRow: 11 }],
+  ];
+  for (const operations of invalid) {
+    const result = fixture.post({ action: 'commit', revision, requestId: 'restock_invalid_request', operations });
+    assert.equal(result.code, 'invalid_request', JSON.stringify(operations));
+  }
+  assert.equal(fixture.updates, 1);
+  assert.equal(fixture.hasTab(restockTab), false);
+
+  fixture.rename('Other data', restockTab);
+  fixture.edit(restockTab, 1, 0, 'Unrelated worksheet');
+  const collision = fixture.post({ action: 'commit', revision, requestId: 'restock_invalid_request', operations: [group] });
+  assert.equal(collision.code, 'invalid_request');
+  assert.equal(fixture.query(restockTab, 1, 0).userEnteredValue.stringValue, 'Unrelated worksheet');
+  assert.deepEqual(fixture.post({ action: 'read' }).substituteGroups, []);
+});
+
+test('records a selected restock and its real buying unit atomically, including retries', () => {
+  const fixture = workbook();
+  fixture.setup();
+  const { revision } = fixture.post({ action: 'read' });
+  const request = { action: 'commit', requestId: 'restock_with_purchase_001', revision, operations: [
+    { type: 'saveGroup', id: groupId, name: 'Spices', create: true },
+    { ...item, name: 'Pepper', currentStock: 5, restockPriority: 'emergency', substituteGroupId: groupId },
+    { ...item, rowIndex: 8, name: 'Salt', currentStock: 5, substituteGroupId: groupId },
+    { type: 'purchase', purchase: { ...purchase, quantity: 2, unit: 'box' } },
+    { type: 'stock', category: 'Spices', rowIndex: 7, newStock: 105 },
+  ] };
+  fixture.rejectWrite = true;
+  assert.equal(fixture.post(request).code, 'unavailable');
+  assert.equal(fixture.hasTab(restockTab), false);
+  assert.equal(fixture.hasTab(purchaseTab), false);
+  assert.equal(fixture.post({ action: 'read' }).revision, revision);
+
+  fixture.loseReply = true;
+  assert.equal(fixture.post(request).code, 'unavailable');
+  const after = fixture.post({ action: 'read' });
+  assert.deepEqual(after.purchases, [{ ...purchase, quantity: 2, unit: 'box' }]);
+  assert.equal(after.itemsByCategory.Spices[0][1], 'g');
+  assert.equal(after.itemsByCategory.Spices[0][4], 105);
+  assert.equal(after.itemsByCategory.Spices[1][4], 5);
+  assert.deepEqual(after.itemsByCategory.Spices[0].slice(9), ['emergency', groupId]);
+  assert.deepEqual(after.itemsByCategory.Spices[1].slice(9), ['normal', groupId]);
+  assert.deepEqual(fixture.post(request), { ok: true, revision: after.revision });
+  assert.equal(fixture.updates, 2);
 });

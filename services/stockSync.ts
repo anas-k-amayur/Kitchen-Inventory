@@ -1,21 +1,26 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { randomUUID } from 'expo-crypto';
 
-import type { StockPurchase } from '../types';
+import type { InventoryItem, StockPurchase } from '../types';
 import type { SheetSnapshotData } from '../utils/syncConflict';
+
+type ItemRestockFields = Pick<InventoryItem, 'restockPriority' | 'substituteGroupId'>;
 
 export type StockOperation =
   | { type: 'stock'; category: string; rowIndex: number; newStock: number }
-  | {
+  | (ItemRestockFields & { type: 'setRestockSettings'; category: string; rowIndex: number })
+  | (ItemRestockFields & {
       type: 'item'; category: string; rowIndex: number; name: string; unit: string;
       maxLimit: number; minLimit: number; currentStock: number;
-    }
-  | {
+    })
+  | (ItemRestockFields & {
       type: 'moveItem'; category: string; rowIndex: number; destinationCategory: string; destinationRowIndex: number;
       name: string; unit: string; maxLimit: number; minLimit: number; currentStock: number;
-    }
+    })
   | { type: 'delete'; category: string; rowIndex: number }
   | { type: 'category'; categoryName: string; dashboardRow: number }
+  | { type: 'saveGroup'; id: string; name: string; create?: boolean }
+  | { type: 'deleteGroup'; id: string }
   | { type: 'purchase'; purchase: StockPurchase }
   | {
       type: 'editPurchase'; id: string; purchasedAt: string; quantity: number;

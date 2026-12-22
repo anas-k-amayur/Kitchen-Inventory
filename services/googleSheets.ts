@@ -6,7 +6,9 @@ import {
   LowStockItem,
   SheetVerificationResult,
   StockPurchase,
+  SubstituteGroup,
 } from '../types';
+import { isSubstituteGroupId, isSubstituteGroupName } from '../utils/restockMetadata';
 import {
   findNextCategoryRow,
   getCategoryCapacity,
@@ -50,6 +52,8 @@ export interface FullSheetDownloadResult {
   purchaseEditingSupported?: boolean;
   purchaseUnitAndDeleteSupported?: boolean;
   itemMoveSupported?: boolean;
+  substituteGroups?: SubstituteGroup[];
+  restockPlanningSupported?: boolean;
 }
 
 interface StockRemoteSnapshot extends FullSheetDownloadResult {
@@ -80,11 +84,14 @@ interface StockResponse {
   purchaseEditingSupported?: unknown;
   purchaseUnitAndDeleteSupported?: unknown;
   itemMoveSupported?: unknown;
+  substituteGroups?: unknown;
+  restockPlanningSupported?: unknown;
 }
 
 const CONNECTION_REJECTED = 'The connection link is invalid or has been revoked. Ask the spreadsheet owner for the current link.';
 const PURCHASE_UPGRADE_REQUIRED = 'Ask the spreadsheet owner to update the kitchen Apps Script deployment, then retry syncing purchase changes.';
 const MOVE_UPGRADE_REQUIRED = 'Ask the spreadsheet owner to update the kitchen Apps Script deployment, then retry moving the item.';
+const RESTOCK_UPGRADE_REQUIRED = 'Ask the spreadsheet owner to update the kitchen Apps Script deployment, then refresh to use restock priorities and substitute groups.';
 const LEGACY_STOCK_TARGET_ERROR = 'The update must target an inventory category and a row from 7 to 18.';
 const LEGACY_PURCHASE_UNIT_ERROR = 'The purchase item name or unit no longer matches the selected inventory row.';
 
@@ -107,6 +114,24 @@ function parseStockPurchases(value: unknown): StockPurchase[] | undefined {
     }
     ids.add(id);
     return { id, category, rowIndex, name, unit, purchasedAt, quantity, price, place };
+  });
+}
+
+function parseSubstituteGroups(value: unknown): SubstituteGroup[] {
+  const invalid = () => new StockConnectionError('unavailable', 'The spreadsheet returned invalid substitute groups.');
+  if (!Array.isArray(value)) throw invalid();
+
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  return value.map((entry: unknown) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw invalid();
+    const { id, name } = entry as Partial<SubstituteGroup>;
+    if (!isSubstituteGroupId(id) || !isSubstituteGroupName(name) || ids.has(id) || names.has(name.toLowerCase())) {
+      throw invalid();
+    }
+    ids.add(id);
+    names.add(name.toLowerCase());
+    return { id, name };
   });
 }
 
@@ -175,14 +200,23 @@ export class GoogleSheetsService {
     const { endpoint, token } = await this.stockAccess(sheet);
     const changesPurchaseUnit = operations.some(operation => 'type' in operation &&
       operation.type === 'editPurchase' && 'unit' in operation && operation.unit !== undefined);
-    if (changesPurchaseUnit) {
-      // Earlier deployments accept price and quantity changes while ignoring the new unit field.
+    const changesRestockPlan = operations.some(operation => 'type' in operation &&
+      (operation.type === 'saveGroup' || operation.type === 'deleteGroup' ||
+        operation.type === 'setRestockSettings' ||
+        ((operation.type === 'item' || operation.type === 'moveItem') &&
+          (('restockPriority' in operation && operation.restockPriority !== undefined) ||
+            ('substituteGroupId' in operation && operation.substituteGroupId !== undefined)))));
+    if (changesPurchaseUnit || changesRestockPlan) {
+      // Earlier deployments can accept a write while ignoring fields they do not support.
       const current = await this.stockRequest(endpoint, token, { action: 'read' });
       if (current.spreadsheetId !== sheet.id) {
         throw new StockConnectionError('unauthorized', 'The connection now points to another spreadsheet. Reconnect to continue.');
       }
-      if (current.purchaseUnitAndDeleteSupported !== true) {
+      if (changesPurchaseUnit && current.purchaseUnitAndDeleteSupported !== true) {
         throw new StockConnectionError('upgrade_required', PURCHASE_UPGRADE_REQUIRED);
+      }
+      if (changesRestockPlan && current.restockPlanningSupported !== true) {
+        throw new StockConnectionError('upgrade_required', RESTOCK_UPGRADE_REQUIRED);
       }
     }
     try {
@@ -234,13 +268,15 @@ export class GoogleSheetsService {
       throw new StockConnectionError('unavailable', 'The spreadsheet returned an invalid inventory.');
     }
     const parsedCategories = parseDashboardCategories(categories);
+    const restockPlanningSupported = response.restockPlanningSupported === true;
+    const substituteGroups = restockPlanningSupported ? parseSubstituteGroups(response.substituteGroups) : [];
     const rawItems = itemsByCategory as Record<string, unknown>;
     const itemEntries = parsedCategories.map(({ category }) => {
       const rows = rawItems[category];
       if (!Array.isArray(rows)) {
         throw new StockConnectionError('unavailable', 'The spreadsheet returned an invalid category.');
       }
-      return [category, parseCategoryRows(category, rows)] as const;
+      return [category, parseCategoryRows(category, rows, restockPlanningSupported)] as const;
     });
     const purchases = parseStockPurchases(response.purchases);
     return {
@@ -255,6 +291,8 @@ export class GoogleSheetsService {
       purchaseEditingSupported: response.purchaseEditingSupported === true,
       purchaseUnitAndDeleteSupported: response.purchaseUnitAndDeleteSupported === true,
       itemMoveSupported: response.itemMoveSupported === true,
+      substituteGroups,
+      restockPlanningSupported,
       ...(purchases ? { purchases } : {}),
     };
   }

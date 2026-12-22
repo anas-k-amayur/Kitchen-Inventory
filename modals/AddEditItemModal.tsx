@@ -13,9 +13,15 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Colors, BorderRadius, Typography, Spacing } from '../constants/theme';
-import { InventoryItem, StockPurchase } from '../types';
+import { InventoryItem, RestockPriority, StockPurchase, SubstituteGroup } from '../types';
 import { UNIT_OPTIONS, DEFAULT_UNIT } from '../constants/units';
 import { PurchaseDetails, PurchaseHistory } from '../components/PurchaseHistory';
+
+const PRIORITY_OPTIONS: readonly { value: RestockPriority; label: string }[] = [
+  { value: 'emergency', label: 'Emergency' },
+  { value: 'normal', label: 'Normal' },
+  { value: 'notRequired', label: 'Not Required' },
+];
 
 interface AddEditItemModalProps {
   visible: boolean;
@@ -24,6 +30,9 @@ interface AddEditItemModalProps {
   categories: readonly string[];
   unavailableCategories?: readonly string[];
   categoryMoveUpgradeRequired?: boolean;
+  substituteGroups: readonly SubstituteGroup[];
+  restockSettingsUpgradeRequired?: boolean;
+  onCreateGroup: (name: string) => Promise<SubstituteGroup>;
   onClose: () => void;
   onSave: (data: {
     category: string;
@@ -32,13 +41,15 @@ interface AddEditItemModalProps {
     maxLimit: number;
     minLimit: number;
     currentStock: number;
+    restockPriority: RestockPriority;
+    substituteGroupId: string | null;
   }) => Promise<void>;
   onDelete?: (item: InventoryItem) => Promise<void>;
   purchases: readonly StockPurchase[];
   purchaseUpgradeRequired?: boolean;
   purchaseEditUpgradeRequired?: boolean;
   purchaseUnitAndDeleteUpgradeRequired?: boolean;
-  onRecordPurchase: (item: InventoryItem, details: PurchaseDetails) => Promise<void>;
+  onRecordPurchase: (item: InventoryItem, details: PurchaseDetails, stockAdded?: number) => Promise<void>;
   onEditPurchase: (purchase: StockPurchase, details: PurchaseDetails) => Promise<void>;
   onDeletePurchase: (purchase: StockPurchase) => Promise<void>;
 }
@@ -50,6 +61,9 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
   categories,
   unavailableCategories = [],
   categoryMoveUpgradeRequired = false,
+  substituteGroups,
+  restockSettingsUpgradeRequired = false,
+  onCreateGroup,
   onClose,
   onSave,
   onDelete,
@@ -70,9 +84,14 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
   const [maxLimit, setMaxLimit] = useState('');
   const [minLimit, setMinLimit] = useState('');
   const [currentStock, setCurrentStock] = useState('');
+  const [restockPriority, setRestockPriority] = useState<RestockPriority>('normal');
+  const [substituteGroupId, setSubstituteGroupId] = useState<string | null>(null);
+  const [newGroupName, setNewGroupName] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isCreatingGroup, setIsCreatingGroup] = useState(false);
   const [isSavingPurchase, setIsSavingPurchase] = useState(false);
-  const busy = isSubmitting || isSavingPurchase;
+  const busy = isSubmitting || isCreatingGroup || isSavingPurchase;
+  const restockSettingsDisabled = busy || restockSettingsUpgradeRequired;
   const categoryOptions = categories.includes(originalCategory)
     ? categories
     : [originalCategory, ...categories];
@@ -91,6 +110,9 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
   }, [item?.id, originalCategory, visible]);
 
   useEffect(() => {
+    setRestockPriority(item?.restockPriority ?? 'normal');
+    setSubstituteGroupId(item?.substituteGroupId ?? null);
+    setNewGroupName(null);
     if (item) {
       setName(item.name);
       const isKnown = UNIT_OPTIONS.some(u => u.value === item.unit);
@@ -103,7 +125,6 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
       }
       setMaxLimit(String(item.maxLimit));
       setMinLimit(String(item.minLimit));
-      setCurrentStock(String(item.currentStock));
     } else {
       // New item defaults
       setName('');
@@ -112,9 +133,27 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
       setCustomUnitText('');
       setMaxLimit('5');
       setMinLimit('1');
-      setCurrentStock('2');
     }
-  }, [item, visible]);
+  }, [item?.id, visible]);
+
+  useEffect(() => {
+    setCurrentStock(item ? String(item.currentStock) : '2');
+  }, [item?.id, item?.currentStock, visible]);
+
+  const createGroup = async () => {
+    const groupName = newGroupName?.trim();
+    if (!groupName || restockSettingsDisabled) return;
+    setIsCreatingGroup(true);
+    try {
+      const group = await onCreateGroup(groupName);
+      setSubstituteGroupId(group.id);
+      setNewGroupName(null);
+    } catch (error) {
+      Alert.alert('Could Not Create Group', error instanceof Error ? error.message : 'Try again.');
+    } finally {
+      setIsCreatingGroup(false);
+    }
+  };
 
   const handleSubmit = async () => {
     if (busy) return;
@@ -175,6 +214,8 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
         maxLimit: max,
         minLimit: min,
         currentStock: cur,
+        restockPriority,
+        substituteGroupId,
       });
       onClose();
     } catch (e: any) {
@@ -369,7 +410,7 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
                   keyboardType="decimal-pad"
                   placeholderTextColor={Colors.textMuted}
                 />
-                <Text style={styles.hint}>Triggers Low Stock alert</Text>
+                <Text style={styles.hint}>Restock threshold</Text>
               </View>
 
               <View style={[styles.formGroup, { flex: 1 }]}>
@@ -401,17 +442,108 @@ export const AddEditItemModal: React.FC<AddEditItemModalProps> = ({
                 Written directly to Column E (Formula Columns F:I are preserved!)
               </Text>
             </View>
+            <View style={styles.formGroup}>
+              <Text style={styles.label}>Restock Priority</Text>
+              <View accessibilityRole="radiogroup" accessibilityLabel="Restock priority" style={styles.categoryPills}>
+                {PRIORITY_OPTIONS.map(({ value, label }) => {
+                  const checked = value === restockPriority;
+                  return (
+                    <TouchableOpacity
+                      key={value}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked, disabled: restockSettingsDisabled }}
+                      disabled={restockSettingsDisabled}
+                      onPress={() => setRestockPriority(value)}
+                      style={[styles.unitPill, styles.categoryPill, checked && styles.unitPillSelected]}
+                    >
+                      <Text style={[styles.unitPillText, checked && styles.unitPillTextSelected]}>{label}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+
+            <View style={styles.formGroup}>
+              <Text style={styles.label}>Substitute Group (optional)</Text>
+              <View accessibilityRole="radiogroup" accessibilityLabel="Substitute group" style={styles.categoryPills}>
+                {[{ id: null, name: 'Independent' }, ...substituteGroups].map(group => {
+                  const checked = group.id === substituteGroupId;
+                  return (
+                    <TouchableOpacity
+                      key={group.id ?? 'independent'}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked, disabled: restockSettingsDisabled }}
+                      disabled={restockSettingsDisabled}
+                      onPress={() => setSubstituteGroupId(group.id)}
+                      style={[styles.unitPill, styles.categoryPill, checked && styles.unitPillSelected]}
+                    >
+                      <Text style={[styles.unitPillText, styles.categoryPillText, checked && styles.unitPillTextSelected]}>
+                        {group.name}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              {restockSettingsUpgradeRequired ? (
+                <Text style={styles.hint}>Update the Google Sheets connection script to change restock settings.</Text>
+              ) : newGroupName === null ? (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  disabled={busy}
+                  onPress={() => setNewGroupName('')}
+                  style={styles.newGroupButton}
+                >
+                  <Ionicons name="add-circle-outline" size={18} color={Colors.primary} />
+                  <Text style={styles.newGroupLabel}>Create New Group</Text>
+                </TouchableOpacity>
+              ) : (
+                <View style={styles.newGroupForm}>
+                  <TextInput
+                    accessibilityLabel="New substitute group name"
+                    editable={!busy}
+                    maxLength={80}
+                    value={newGroupName}
+                    onChangeText={setNewGroupName}
+                    placeholder="e.g. Cooking Oil"
+                    placeholderTextColor={Colors.textMuted}
+                    style={styles.input}
+                  />
+                  <View style={styles.categoryPills}>
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      accessibilityLabel="Cancel creating group"
+                      disabled={busy}
+                      onPress={() => setNewGroupName(null)}
+                      style={styles.unitPill}
+                    >
+                      <Text style={styles.unitPillText}>Cancel</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      disabled={busy || !newGroupName.trim()}
+                      onPress={createGroup}
+                      style={[styles.unitPill, styles.unitPillSelected, (busy || !newGroupName.trim()) && styles.btnDisabled]}
+                    >
+                      <Text style={[styles.unitPillText, styles.unitPillTextSelected]}>
+                        {isCreatingGroup ? 'Creating Group…' : 'Create Group'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              )}
+            </View>
             {visible && item && (
               <PurchaseHistory
                 unit={item.unit}
                 purchases={purchases.filter(purchase =>
                   purchase.category === item.category && purchase.rowIndex === item.rowIndex
                 )}
-                disabled={isSubmitting}
+                disabled={isSubmitting || isCreatingGroup}
                 upgradeRequired={purchaseUpgradeRequired}
                 editUpgradeRequired={purchaseEditUpgradeRequired}
                 unitAndDeleteUpgradeRequired={purchaseUnitAndDeleteUpgradeRequired}
-                onRecord={details => savePurchase(() => onRecordPurchase(item, details))}
+                addStockByDefault={Boolean(item.substituteGroupId)}
+                onRecord={(details, stockAdded) => savePurchase(() => onRecordPurchase(item, details, stockAdded))}
                 onEdit={(purchase, details) => savePurchase(() => onEditPurchase(purchase, details))}
                 onDelete={purchase => savePurchase(() => onDeletePurchase(purchase))}
               />
@@ -558,6 +690,20 @@ const styles = StyleSheet.create({
   },
   categoryPillText: {
     flexShrink: 1,
+  },
+  newGroupButton: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs,
+  },
+  newGroupLabel: {
+    color: Colors.primary,
+    fontWeight: Typography.fontWeights.semibold,
+  },
+  newGroupForm: {
+    gap: Spacing.sm,
+    marginTop: Spacing.sm,
   },
   unitPillsRow: {
     flexDirection: 'row',

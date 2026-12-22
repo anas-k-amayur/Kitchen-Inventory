@@ -70,6 +70,23 @@ describe('Sync Conflict Detection and Baseline Comparison', () => {
     expect(haveCategoryItemsChanged(base, [])).toBe(true);
   });
 
+  test('treats implicit defaults as normal and detects changes to priority, membership, or group names', () => {
+    const id = 'cf22f3b5-2217-4661-9615-cbf3e741f8fc';
+    const ungrouped = makeItem();
+    expect(haveCategoryItemsChanged([ungrouped], [{ ...ungrouped, restockPriority: 'normal', substituteGroupId: null }])).toBe(false);
+    expect(haveCategoryItemsChanged([ungrouped], [{ ...ungrouped, restockPriority: 'notRequired' }])).toBe(true);
+    expect(haveCategoryItemsChanged([ungrouped], [{ ...ungrouped, substituteGroupId: id }])).toBe(true);
+
+    const baseline: SheetSnapshotData = {
+      sheetId: 'sheet-1', downloadedAt: 1000, lowStock: [], categories: [], itemsByCategory: {},
+      kpis: { totalItems: 0, optimal: 0, belowMin: 0, aboveMax: 0 },
+      substituteGroups: [{ id, name: 'Whole spices' }],
+    };
+    expect(haveSheetSnapshotsChanged(baseline, { ...baseline, substituteGroups: [{ id, name: 'Spices' }] })).toMatchObject({
+      changed: true, reason: 'Substitute groups changed on Google Sheet.',
+    });
+  });
+
   test('detects changes across any category or category list in full sheet snapshot', () => {
     const baseline: SheetSnapshotData = {
       sheetId: 'sheet-1',

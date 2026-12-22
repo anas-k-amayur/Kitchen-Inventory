@@ -12,12 +12,13 @@ import {
   type LayoutRectangle,
 } from 'react-native';
 import { Colors, BorderRadius, Typography, Spacing } from '../constants/theme';
-import { InventoryItem, StockPurchase, StockStatus } from '../types';
+import { InventoryItem, RestockEntry, StockPurchase, StockStatus } from '../types';
 import { ItemStockCard } from '../components/ItemStockCard';
 import { purchaseDateKey } from '../components/PurchaseHistory';
 import { QuickEditStockModal } from '../components/QuickEditStockModal';
 import { calculateNextStock } from '../utils/smartStepper';
 import { getCategoryCapacity } from '../utils/rowMapper';
+import { getRestockItemIds } from '../utils/restock';
 import { Ionicons } from '@expo/vector-icons';
 import PagerView from 'react-native-pager-view';
 
@@ -36,6 +37,7 @@ interface InventoryScreenProps {
   selectedCategory: string;
   onSelectCategory: (category: string) => void;
   itemsByCategory: Record<string, InventoryItem[]>;
+  restockEntries: readonly RestockEntry[];
   purchases?: readonly StockPurchase[];
   isRefreshing: boolean;
   isSyncing?: boolean;
@@ -51,6 +53,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   selectedCategory,
   onSelectCategory,
   itemsByCategory,
+  restockEntries,
   purchases,
   isRefreshing,
   isSyncing = false,
@@ -61,8 +64,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   onAddItem,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'All' | 'Below Min' | 'Above Max' | 'OK'>('All');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Needs Restock' | 'Above Max' | 'OK'>('All');
   const [quickEditItem, setQuickEditItem] = useState<InventoryItem | null>(null);
+  const restockItemIds = useMemo(() => getRestockItemIds(restockEntries), [restockEntries]);
 
   const activeIndex = Math.max(0, categories.indexOf(selectedCategory));
   const pagerKey = JSON.stringify(categories);
@@ -193,7 +197,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const canAddItem = categories.includes(selectedCategory) && !capacity.isFull;
   const filters: { value: typeof statusFilter; label: string; icon: React.ComponentProps<typeof Ionicons>['name'] }[] = [
     { value: 'All', label: 'All', icon: 'apps-outline' },
-    { value: 'Below Min', label: 'Low Stock', icon: 'alert-circle-outline' },
+    { value: 'Needs Restock', label: 'Needs Restock', icon: 'alert-circle-outline' },
     { value: 'Above Max', label: 'Above Max', icon: 'arrow-up-circle-outline' },
     { value: 'OK', label: 'OK', icon: 'checkmark-circle-outline' },
   ];
@@ -239,7 +243,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     const query = searchQuery.trim().toLowerCase();
     const filteredItems = pageItems.filter(item =>
       item.name.toLowerCase().includes(query) &&
-      (statusFilter === 'All' || item.stockStatus === statusFilter)
+      (statusFilter === 'All' || item.stockStatus === statusFilter ||
+        (statusFilter === 'Needs Restock' && restockItemIds.has(item.id)))
     );
     return (
       <ScrollView
@@ -296,7 +301,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             <Text style={styles.emptySubtitle}>
               {searchQuery
                 ? `No items matching "${searchQuery}" in ${category}.`
-                : `No items in ${category} yet.`}
+                : statusFilter === 'All'
+                  ? `No items in ${category} yet.`
+                  : statusFilter === 'Needs Restock'
+                  ? `Nothing in ${category} needs restocking.`
+                  : `No items match this filter in ${category}.`}
             </Text>
           </View>
         )}

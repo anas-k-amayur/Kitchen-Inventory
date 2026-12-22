@@ -20,7 +20,9 @@ import {
   DashboardKPIs,
   InventoryItem,
   LowStockItem,
+  RestockEntry,
   StockPurchase,
+  SubstituteGroup,
   UserAccount,
   UserSettings,
 } from './types';
@@ -33,6 +35,7 @@ import { SettingsScreen } from './screens/SettingsScreen';
 import { ConnectSheetScreen } from './screens/ConnectSheetScreen';
 import { AddEditItemModal } from './modals/AddEditItemModal';
 import { AddCategoryModal } from './modals/AddCategoryModal';
+import { ManageSubstituteGroupsModal } from './modals/ManageSubstituteGroupsModal';
 import { sheetsService } from './services/googleSheets';
 import { StorageService } from './services/storage';
 import { AuthService } from './services/auth';
@@ -46,14 +49,17 @@ import {
 import { StockOperation, StockSync, StockSyncState } from './services/stockSync';
 import { findNextCategoryRow, getCategoryCapacity } from './utils/rowMapper';
 import { applyStockOperations } from './utils/stockMutations';
-import { recomputeDerivedSummaries, SheetSnapshotData } from './utils/syncConflict';
+import { SheetSnapshotData } from './utils/syncConflict';
+import { calculateRestockEntries } from './utils/restock';
 import { clearInventoryWidget, publishInventoryWidget } from './services/inventoryWidget';
 import { Ionicons } from '@expo/vector-icons';
 
 type Tab = 'dashboard' | 'inventory' | 'shopping' | 'settings';
 type ItemDetails = Pick<InventoryItem, 'name' | 'unit' | 'maxLimit' | 'minLimit' | 'currentStock'>;
+type ItemRestockSettings = Pick<InventoryItem, 'restockPriority' | 'substituteGroupId'>;
 const MAX_STOCK_VALUE = 999999999999999;
 const NO_PURCHASES: readonly StockPurchase[] = [];
+const RESTOCK_UPGRADE = 'Update the Google Sheets connection script and refresh to use restock priorities and substitute groups.';
 
 function normalizeStockValue(value: number): number {
   if (!Number.isFinite(value) || value < 0 || value > MAX_STOCK_VALUE) {
@@ -99,6 +105,11 @@ function sameItemDetails(item: InventoryItem, expected: ItemDetails): boolean {
     item.currentStock === expected.currentStock;
 }
 
+function sameRestockSettings(a: ItemRestockSettings, b: ItemRestockSettings): boolean {
+  return (a.restockPriority ?? 'normal') === (b.restockPriority ?? 'normal') &&
+    (a.substituteGroupId ?? null) === (b.substituteGroupId ?? null);
+}
+
 const EMPTY_KPIS: DashboardKPIs = {
   totalItems: 0,
   optimal: 0,
@@ -132,7 +143,9 @@ export default function App() {
   const [itemsByCategory, setItemsByCategory] = useState<Record<string, InventoryItem[]>>({});
   const [purchases, setPurchases] = useState<readonly StockPurchase[]>(NO_PURCHASES);
   const [purchaseUpgradeRequired, setPurchaseUpgradeRequired] = useState(false);
-  const [lowStockItems, setLowStockItems] = useState<LowStockItem[]>([]);
+  const [restockEntries, setRestockEntries] = useState<RestockEntry[]>([]);
+  const [substituteGroups, setSubstituteGroups] = useState<SubstituteGroup[]>([]);
+  const [notificationsReady, setNotificationsReady] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isMutating, setIsMutating] = useState(false);
   const [lastSyncedTime, setLastSyncedTime] = useState('');
@@ -143,6 +156,7 @@ export default function App() {
   // Modals
   const [addItemModalVisible, setAddItemModalVisible] = useState(false);
   const [addCategoryModalVisible, setAddCategoryModalVisible] = useState(false);
+  const [manageGroupsVisible, setManageGroupsVisible] = useState(false);
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
 
   // Keep asynchronous results scoped to the active connection.
@@ -165,9 +179,11 @@ export default function App() {
     setItemsByCategory(snapshot.itemsByCategory);
     setPurchases(snapshot.purchases ?? NO_PURCHASES);
     setPurchaseUpgradeRequired(snapshot.purchaseHistorySupported === false);
-    const { lowStock } = recomputeDerivedSummaries(snapshot.categories, snapshot.itemsByCategory);
-    setLowStockItems(lowStock);
-    publishInventoryWidget(snapshot.kpis, snapshot.categories, snapshot.itemsByCategory, lowStock);
+    const groups = snapshot.substituteGroups ?? [];
+    const restock = calculateRestockEntries(snapshot.itemsByCategory, groups);
+    setSubstituteGroups(groups);
+    setRestockEntries(restock);
+    publishInventoryWidget(snapshot.categories, snapshot.itemsByCategory, restock);
     if (snapshot.categories.length > 0 &&
         !snapshot.categories.some(category => category.category === selectedCategoryRef.current)) {
       const firstCategory = snapshot.categories[0].category;
@@ -230,7 +246,11 @@ export default function App() {
     setItemsByCategory({});
     setPurchases(NO_PURCHASES);
     setPurchaseUpgradeRequired(false);
-    setLowStockItems([]);
+    setRestockEntries([]);
+    setSubstituteGroups([]);
+    setManageGroupsVisible(false);
+    setAddItemModalVisible(false);
+    setEditingItem(null);
   };
 
   const openSheet = async (sheet: ConnectedSheet) => {
@@ -285,6 +305,7 @@ export default function App() {
       categories: INITIAL_MOCK_CATEGORIES,
       itemsByCategory: INITIAL_MOCK_ITEMS,
       lowStock: INITIAL_MOCK_LOW_STOCK,
+      restockPlanningSupported: true,
       downloadedAt: Date.now(),
     };
     applySnapshotState(demoSnapshot);
@@ -322,11 +343,8 @@ export default function App() {
         }
 
         // Initialize notifications and background fetch
-        await NotificationService.requestPermissions();
+        setNotificationsReady(await NotificationService.requestPermissions());
         await NotificationService.registerBackgroundFetch();
-        if (settings.dailyDigest) {
-          await NotificationService.scheduleDailyDigest(settings.dailyDigestTime, true);
-        }
       } catch (err) {
         console.error('Initialization error:', err);
       } finally {
@@ -336,6 +354,12 @@ export default function App() {
     }
     setupApp();
   }, []);
+
+  useEffect(() => {
+    if (!notificationsReady) return;
+    void NotificationService.scheduleDailyDigest(userSettings.dailyDigestTime,
+      userSettings.dailyDigest && Boolean(activeSheet?.secureSync), restockEntries).catch(() => undefined);
+  }, [notificationsReady, activeSheet?.secureSync, restockEntries, userSettings.dailyDigest, userSettings.dailyDigestTime]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {
@@ -427,8 +451,16 @@ export default function App() {
       })) throw new Error('This item has changed. Reopen it to update the stock.');
       return [{ type: 'stock', category, rowIndex, newStock: stock }];
     });
-    await NotificationService.checkAndTriggerInstantAlert(itemName, unit, stock, minLimit, maxLimit)
-      .catch(() => undefined);
+    const snapshot = baselineSnapshotRef.current;
+    const item = snapshot?.itemsByCategory[category]?.find(value => value.rowIndex === rowIndex);
+    if (snapshot && item) {
+      const entry = calculateRestockEntries(snapshot.itemsByCategory, snapshot.substituteGroups).find(value =>
+        (value.type === 'group' ? value.alternatives : [value.item]).some(alternative =>
+          alternative.category === category && alternative.sheetRowIndex === rowIndex
+        )
+      );
+      await NotificationService.checkAndTriggerInstantAlert(item, entry).catch(() => undefined);
+    }
   };
 
   const handleDeleteItem = async (expected: InventoryItem) => {
@@ -453,7 +485,9 @@ export default function App() {
     }
   };
 
-  const handleSaveItem = async ({ category: destinationCategory, ...data }: ItemDetails & { category: string }) => {
+  const handleSaveItem = async ({
+    category: destinationCategory, restockPriority, substituteGroupId, ...data
+  }: ItemDetails & ItemRestockSettings & { category: string }) => {
     if (data.name.length > 200 || data.unit.length > 80 || /[\x00-\x1f\x7f]/.test(data.name + data.unit)) {
       throw new Error('Use 200 characters or fewer for the item name and 80 or fewer for the unit.');
     }
@@ -470,9 +504,21 @@ export default function App() {
       if (!items) throw new Error('Choose a category before adding an item.');
       const rowIndex = editingItem?.rowIndex ?? getCategoryCapacity(category, items).nextRowIndex;
       if (rowIndex === undefined) throw new Error('This category already has 12 items.');
-      if (editingItem && !items.some(item => item.rowIndex === rowIndex && sameItemDetails(item, editingItem))) {
+      const current = items.find(item => item.rowIndex === rowIndex);
+      if (editingItem && (!current || !sameItemDetails(current, editingItem) ||
+          !sameRestockSettings(current, editingItem))) {
         throw new Error('This item has changed. Reopen it before saving.');
       }
+      const settings = { restockPriority, substituteGroupId };
+      const changesRestockSettings = !sameRestockSettings(current ?? {}, settings);
+      if (changesRestockSettings && base.restockPlanningSupported !== true) throw new Error(RESTOCK_UPGRADE);
+      if (substituteGroupId && !base.substituteGroups?.some(group => group.id === substituteGroupId)) {
+        throw new Error('This substitute group has changed. Select a group again.');
+      }
+      if (current && !isMove && sameItemDetails(current, data)) {
+        return changesRestockSettings ? [{ type: 'setRestockSettings', category, rowIndex, ...settings }] : [];
+      }
+      const itemValues = changesRestockSettings ? { ...values, ...settings } : values;
       if (isMove) {
         if (base.itemMoveSupported === false) {
           throw new Error('Update the Google Sheets connection script to move items between categories.');
@@ -485,18 +531,24 @@ export default function App() {
         if (destinationRowIndex === undefined) {
           throw new Error(`"${destinationCategory}" is full. Choose another category.`);
         }
-        return [{ type: 'moveItem', category, rowIndex, destinationCategory, destinationRowIndex, ...values }];
+        return [{ type: 'moveItem', category, rowIndex, destinationCategory, destinationRowIndex, ...itemValues }];
       }
-      return [{ type: 'item', category, rowIndex, ...values }];
+      return [{ type: 'item', category, rowIndex, ...itemValues }];
     });
     if (isMove && activeTab === 'inventory') handleSelectCategory(destinationCategory);
     setEditingItem(null);
   };
 
-  const handleRecordPurchase = async (expected: InventoryItem, details: PurchaseDetails) => {
+  const savePurchase = async (
+    expected: ItemDetails & Pick<InventoryItem, 'category' | 'rowIndex'>,
+    details: PurchaseDetails,
+    stockAdded?: number,
+  ) => {
     const purchaseDetails = normalizePurchaseDetails(details);
     const { category, rowIndex } = expected;
     const id = randomUUID();
+    const received = stockAdded === undefined ? undefined : normalizeStockValue(stockAdded);
+    if (received === 0) throw new Error('Enter a stock quantity greater than zero.');
     await commitLocalEdits(base => {
       if (base.purchaseHistorySupported === false) {
         throw new Error('Update the Google Sheets connection script to enable purchase tracking.');
@@ -508,10 +560,65 @@ export default function App() {
       if (base.purchaseUnitAndDeleteSupported === false && purchaseDetails.unit !== item.unit) {
         throw new Error('Update the Google Sheets connection script to use a different buying unit.');
       }
-      return [{
+      const operations: StockOperation[] = [{
         type: 'purchase',
         purchase: { id, category, rowIndex, name: item.name, ...purchaseDetails },
       }];
+      if (received !== undefined) {
+        const newStock = normalizeStockValue(item.currentStock + received);
+        if (newStock <= item.currentStock) throw new Error('The received quantity is too small to change stock.');
+        operations.push({ type: 'stock', category, rowIndex, newStock });
+      }
+      return operations;
+    });
+    if (received !== undefined) {
+      const latest = baselineSnapshotRef.current?.itemsByCategory[category]?.find(item => item.rowIndex === rowIndex);
+      if (latest) {
+        setEditingItem(current => current?.category === category && current.rowIndex === rowIndex &&
+          current.name === expected.name ? { ...current, currentStock: latest.currentStock } : current);
+      }
+    }
+  };
+
+  const handlePurchaseRestock = async (item: LowStockItem, details: PurchaseDetails, stockAdded: number) => {
+    if (item.sheetRowIndex === undefined) throw new Error('Refresh the Restock list and select this item again.');
+    await savePurchase({ ...item, rowIndex: item.sheetRowIndex }, details, stockAdded);
+  };
+
+  const createSubstituteGroup = async (name: string): Promise<SubstituteGroup> => {
+    const group = { id: randomUUID(), name: name.trim() };
+    await commitLocalEdits(base => {
+      if (base.restockPlanningSupported !== true) throw new Error(RESTOCK_UPGRADE);
+      return [{ type: 'saveGroup', ...group, create: true }];
+    });
+    return group;
+  };
+
+  const renameSubstituteGroup = async (id: string, name: string) => {
+    await commitLocalEdits(base => {
+      if (base.restockPlanningSupported !== true) throw new Error(RESTOCK_UPGRADE);
+      return [{ type: 'saveGroup', id, name: name.trim() }];
+    });
+  };
+
+  const deleteSubstituteGroup = async (id: string) => {
+    await commitLocalEdits(base => {
+      if (base.restockPlanningSupported !== true) throw new Error(RESTOCK_UPGRADE);
+      return [{ type: 'deleteGroup', id }];
+    });
+  };
+
+  const setItemSubstituteGroup = async (expected: InventoryItem, substituteGroupId: string | null) => {
+    const { category, rowIndex } = expected;
+    await commitLocalEdits(base => {
+      if (base.restockPlanningSupported !== true) throw new Error(RESTOCK_UPGRADE);
+      const current = base.itemsByCategory[category]?.find(item => item.rowIndex === rowIndex);
+      if (!current || current.name !== expected.name || current.unit !== expected.unit ||
+          (current.substituteGroupId ?? null) !== (expected.substituteGroupId ?? null)) {
+        throw new Error('This item has changed. Select it again to update its group.');
+      }
+      if ((current.substituteGroupId ?? null) === substituteGroupId) return [];
+      return [{ type: 'setRestockSettings', category, rowIndex, substituteGroupId }];
     });
   };
 
@@ -544,7 +651,7 @@ export default function App() {
 
   const handleAddCategory = async (categoryName: string) => {
     if (categoryName.length > 100 || /[\\/:?*\[\]\x00-\x1f\x7f]/.test(categoryName) ||
-        /^(dashboard|category template|template|purchase history|_stock_list_sync_receipts|total.*)$/i.test(categoryName)) {
+        /^(dashboard|category template|template|purchase history|_stock_list_sync_receipts|_stock_list_restock_plan|total.*)$/i.test(categoryName)) {
       throw new Error('Choose a different category name.');
     }
     await commitLocalEdits(base => {
@@ -675,8 +782,12 @@ export default function App() {
     );
   }
 
-  const moveUpgradeRequired = syncState?.error?.code === 'upgrade_required' &&
-    syncState.pending[0]?.operations.some(operation => operation.type === 'moveItem') === true;
+  const blockedOperations = syncState?.error?.code === 'upgrade_required' ? syncState.pending[0]?.operations : undefined;
+  const moveUpgradeRequired = blockedOperations?.some(operation => operation.type === 'moveItem') === true;
+  const purchaseSyncUpgradeRequired = blockedOperations?.some(operation =>
+    operation.type === 'purchase' || operation.type === 'editPurchase' || operation.type === 'deletePurchase'
+  ) === true;
+  const restockSettingsUpgradeRequired = baselineSnapshotRef.current?.restockPlanningSupported !== true;
 
   return (
     <SafeAreaProvider initialMetrics={initialWindowMetrics}>
@@ -740,6 +851,7 @@ export default function App() {
             <DashboardScreen
               kpis={kpis}
               categories={categories}
+              restockCount={restockEntries.length}
               isRefreshing={isRefreshing}
               onRefresh={refreshActiveSheet}
               onSelectCategory={handleSelectCategory}
@@ -758,6 +870,7 @@ export default function App() {
               selectedCategory={selectedCategory}
               onSelectCategory={handleSelectCategory}
               itemsByCategory={itemsByCategory}
+              restockEntries={restockEntries}
               purchases={purchases}
               isRefreshing={isRefreshing}
               isSyncing={isMutating}
@@ -776,11 +889,15 @@ export default function App() {
 
           {activeTab === 'shopping' && (
             <ShoppingListScreen
-              lowStockItems={lowStockItems}
+              restockEntries={restockEntries}
               isRefreshing={isRefreshing}
               onRefresh={refreshActiveSheet}
               onEditItem={handleEditRestockItem}
               onRestockItem={handleRestockItem}
+              onPurchaseRestock={handlePurchaseRestock}
+              onManageGroups={() => setManageGroupsVisible(true)}
+              purchaseRestockUpgradeRequired={purchaseUpgradeRequired || purchaseSyncUpgradeRequired}
+              purchaseUnitAndDeleteUpgradeRequired={syncState?.snapshot.purchaseUnitAndDeleteSupported === false}
             />
           )}
 
@@ -847,7 +964,7 @@ export default function App() {
             style={styles.navItem}
             accessibilityRole="tab"
             accessibilityState={{ selected: activeTab === 'shopping' }}
-            accessibilityLabel={lowStockItems.length ? "Restock, " + lowStockItems.length + " items to buy" : "Restock"}
+            accessibilityLabel={restockEntries.length ? `Restock, ${restockEntries.length} to buy` : 'Restock'}
             onPress={() => setActiveTab('shopping')}
           >
             <View style={styles.navIcon}>
@@ -856,9 +973,9 @@ export default function App() {
                 size={22}
                 color={activeTab === 'shopping' ? Colors.primary : Colors.textMuted}
               />
-              {lowStockItems.length > 0 && (
+              {restockEntries.length > 0 && (
                 <View style={styles.badge}>
-                  <Text style={styles.badgeText}>{lowStockItems.length}</Text>
+                  <Text style={styles.badgeText}>{restockEntries.length}</Text>
                 </View>
               )}
             </View>
@@ -903,15 +1020,31 @@ export default function App() {
           }}
           onSave={handleSaveItem}
           onDelete={handleDeleteItem}
+          substituteGroups={substituteGroups}
+          restockSettingsUpgradeRequired={restockSettingsUpgradeRequired}
+          onCreateGroup={createSubstituteGroup}
           purchases={purchases}
-          purchaseUpgradeRequired={purchaseUpgradeRequired ||
-            (!moveUpgradeRequired && syncState?.error?.code === 'upgrade_required')}
+          purchaseUpgradeRequired={purchaseUpgradeRequired || purchaseSyncUpgradeRequired}
           purchaseEditUpgradeRequired={syncState?.snapshot.purchaseEditingSupported === false}
           purchaseUnitAndDeleteUpgradeRequired={syncState?.snapshot.purchaseUnitAndDeleteSupported === false}
-          onRecordPurchase={handleRecordPurchase}
+          onRecordPurchase={savePurchase}
           onEditPurchase={handleEditPurchase}
           onDeletePurchase={handleDeletePurchase}
         />
+
+        {manageGroupsVisible && (
+          <ManageSubstituteGroupsModal
+            visible={manageGroupsVisible}
+            groups={substituteGroups}
+            items={Object.values(itemsByCategory).flat()}
+            upgradeRequired={restockSettingsUpgradeRequired}
+            onClose={() => setManageGroupsVisible(false)}
+            onCreateGroup={createSubstituteGroup}
+            onRenameGroup={renameSubstituteGroup}
+            onDeleteGroup={deleteSubstituteGroup}
+            onSetItemGroup={setItemSubstituteGroup}
+          />
+        )}
 
         {/* Add Category Modal */}
         <AddCategoryModal

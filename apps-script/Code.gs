@@ -17,6 +17,12 @@ const PURCHASE_ITEM_ROW_COLUMN = 9;
 const PURCHASE_STATUS_COLUMN = 10;
 const PURCHASE_ACTIVE = 'Active';
 const PURCHASE_ARCHIVED = 'Archived';
+const RESTOCK_TAB = '_stock_list_restock_plan';
+const RESTOCK_METADATA_KEY = 'stockListRestockPlan';
+const RESTOCK_FORMAT = '1';
+const RESTOCK_COLUMNS = ['Record type', 'Group ID', 'Group name', 'Category tab ID', 'Item row', 'Item name', 'Restock priority'];
+const RESTOCK_PRIORITIES = ['emergency', 'normal', 'notRequired'];
+const RESTOCK_GROUP_ID_PATTERN = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{16,100}$/;
 const REVISION_PATTERN = /^[a-f0-9]{64}$/;
@@ -205,6 +211,11 @@ function readStockLayout_(spreadsheetId) {
   if (purchaseSheets.length > 1) {
     stockFail_('unavailable', 'The spreadsheet has more than one managed purchase history tab.');
   }
+  const restockSheets = entries.filter(sheet => (sheet.developerMetadata || []).some(entry =>
+    entry.metadataKey === RESTOCK_METADATA_KEY && entry.metadataValue === RESTOCK_FORMAT));
+  if (restockSheets.length > 1) {
+    stockFail_('unavailable', 'The spreadsheet has more than one managed restock plan tab.');
+  }
   const dashboard = sheets.get('Dashboard');
   if (!stockGridFits_(dashboard, 56, 8)) {
     stockFail_('unavailable', 'The Dashboard tab is missing or does not match the kitchen spreadsheet layout.');
@@ -214,6 +225,7 @@ function readStockLayout_(spreadsheetId) {
     sheets,
     dashboardId: dashboard.sheetId,
     purchaseSheet: purchaseSheets[0]?.properties,
+    restockSheet: restockSheets[0]?.properties,
     titleKeys: new Set(Array.from(sheets.keys(), name => name.toLowerCase())),
     sheetIds: new Set(Array.from(sheets.values(), sheet => sheet.sheetId)),
   };
@@ -266,7 +278,7 @@ function stockLabel_(value) {
 
 function reservedStockCategory_(name) {
   const lower = name.toLowerCase();
-  return lower.startsWith('total') || ['dashboard', 'category template', 'template', RECEIPT_TAB].includes(lower);
+  return lower.startsWith('total') || ['dashboard', 'category template', 'template', RECEIPT_TAB, RESTOCK_TAB].includes(lower);
 }
 
 function readStockState_(connection) {
@@ -286,7 +298,7 @@ function readStockState_(connection) {
     if (!name || name.toLowerCase().startsWith('total')) continue;
     const sheet = layout.sheets.get(name);
     if (reservedStockCategory_(name) || categoryStates.has(name) || !stockGridFits_(sheet, 19, 9) ||
-        sheet.sheetId === layout.purchaseSheet?.sheetId) {
+        sheet.sheetId === layout.purchaseSheet?.sheetId || sheet.sheetId === layout.restockSheet?.sheetId) {
       stockFail_('unavailable', 'A Dashboard category is missing a matching inventory tab or has an invalid layout.');
     }
     categoryStates.set(name, { sheetId: sheet.sheetId });
@@ -305,6 +317,7 @@ function readStockState_(connection) {
 
   return { layout, dashboardNames, dashboardEditable, categoryStates, marker,
     history: readPurchaseHistory_(spreadsheetId, layout),
+    restockPlan: readRestockPlan_(spreadsheetId, layout),
     kpis: effectiveStockRow_(dashboard, 20 - FIRST_CATEGORY_ROW, 5).slice(1),
     categories,
     lowStock: Array.from({ length: 12 }, (_, row) => effectiveStockRow_(dashboard, 45 - FIRST_CATEGORY_ROW + row, 8)),
@@ -366,6 +379,7 @@ function stockRevision_(state, marker) {
   });
   const revision = [marker, state.layout.dashboardId, state.dashboardEditable, categories];
   if (state.history.sheetId !== null) revision.push([state.history.sheetId, state.history.rows]);
+  if (state.restockPlan.sheetId !== null) revision.push([state.restockPlan.sheetId, state.restockPlan.records]);
   return stockHash_(JSON.stringify(revision));
 }
 
@@ -379,11 +393,19 @@ function readStockResponse_(connection) {
     kpis: state.kpis,
     categories: state.categories,
     lowStock: state.lowStock,
-    itemsByCategory: Object.fromEntries(Array.from(state.categoryStates, ([name, category]) => [name, category.rows])),
+    itemsByCategory: Object.fromEntries(Array.from(state.categoryStates, ([name, category]) => [name,
+      category.rows.map((row, index) => {
+        const settings = stockRestockSettings_(state, category, index + FIRST_ITEM_ROW);
+        return settings ? [...row, settings.priority, settings.groupId] : row;
+      }),
+    ])),
     purchases: stockPurchases_(state),
     purchaseEditingSupported: true,
     purchaseUnitAndDeleteSupported: true,
     itemMoveSupported: true,
+    substituteGroups: state.restockPlan.records.flatMap(record => record?.kind === 'Group'
+      ? [{ id: record.id, name: record.name }] : []),
+    restockPlanningSupported: true,
   };
 }
 
@@ -454,6 +476,10 @@ function planStockOperation_(state, operation, requests) {
     planStockItemMove_(state, operation, requests);
     return;
   }
+  if (operation.type === 'saveGroup' || operation.type === 'deleteGroup') {
+    planRestockGroup_(state, operation, requests);
+    return;
+  }
 
   const { type, category, rowIndex } = operation;
   const target = state.categoryStates.get(category);
@@ -461,7 +487,8 @@ function planStockOperation_(state, operation, requests) {
     stockFail_('invalid_request', 'The update must target an inventory category and a row from 7 to 18.');
   }
   const row = rowIndex - FIRST_ITEM_ROW;
-  if ((type === 'stock' || type === 'delete') && !stockLabel_(target.rows[row][0])) {
+  const itemName = stockLabel_(target.rows[row][0]);
+  if ((type === 'stock' || type === 'delete' || type === 'setRestockSettings') && !itemName) {
     stockFail_('invalid_request', 'The selected inventory row is empty.');
   }
   if (type === 'stock') {
@@ -472,15 +499,23 @@ function planStockOperation_(state, operation, requests) {
   }
   if (type === 'delete') {
     archiveStockPurchases_(state.history, target.sheetId, rowIndex, requests);
+    clearRestockItem_(state, target.sheetId, rowIndex, requests);
     clearStockItem_(target, rowIndex, requests);
+    return;
+  }
+  if (type === 'setRestockSettings') {
+    const settings = restockItemFields_(state, operation, stockRestockSettings_(state, target, rowIndex));
+    writeRestockItem_(state, target.sheetId, rowIndex, itemName, settings, requests);
     return;
   }
   if (type === 'item') {
     const values = stockItemFields_(operation);
-    if (!stockLabel_(target.rows[row][0])) {
+    const settings = restockItemFields_(state, operation, stockRestockSettings_(state, target, rowIndex));
+    if (!itemName) {
       archiveStockPurchases_(state.history, target.sheetId, rowIndex, requests);
     }
     writeStockItem_(target, rowIndex, values, requests);
+    writeRestockItem_(state, target.sheetId, rowIndex, values[0], settings, requests);
     return;
   }
   stockFail_('invalid_request', 'The stock operation is unknown.');
@@ -573,12 +608,184 @@ function planStockItemMove_(state, operation, requests) {
   }
 
   const values = stockItemFields_(operation);
+  const settings = restockItemFields_(state, operation, stockRestockSettings_(state, source, rowIndex));
   archiveStockPurchases_(state.history, destination.sheetId, destinationRowIndex, requests);
   writeStockItem_(destination, destinationRowIndex, values, requests);
+  clearRestockItem_(state, source.sheetId, rowIndex, requests);
+  writeRestockItem_(state, destination.sheetId, destinationRowIndex, values[0], settings, requests);
   clearStockItem_(source, rowIndex, requests);
   moveStockPurchases_(state.history, source.sheetId, rowIndex, {
     category: destinationCategory, sheetId: destination.sheetId, rowIndex: destinationRowIndex,
   }, requests);
+}
+
+function readRestockPlan_(spreadsheetId, layout) {
+  const sheet = layout.restockSheet;
+  if (!sheet) return { sheetId: null, rowCount: 0, records: [] };
+  if (!stockGridFits_(sheet, 1, RESTOCK_COLUMNS.length)) {
+    stockFail_('unavailable', 'The restock plan tab has an invalid layout.');
+  }
+  const rowCount = sheet.gridProperties.rowCount;
+  const range = sheetRange_(sheet.title, 'A1:G' + rowCount);
+  const grid = readStockGrids_(spreadsheetId, [range]).get(sheet.sheetId) || [];
+  if (RESTOCK_COLUMNS.some((label, index) => enteredStockCell_(grid, 0, index) !== label)) {
+    stockFail_('unavailable', 'The restock plan tab has an invalid header.');
+  }
+
+  const groupIds = new Set();
+  const groupNames = new Set();
+  const itemKeys = new Set();
+  const records = grid.slice(1).map((_, index) => {
+    const cells = RESTOCK_COLUMNS.map((__, column) => enteredStockCell_(grid, index + 1, column));
+    if (cells.every(value => value === null)) return null;
+    const [kind, groupId, name, sheetId, rowIndex, itemName, priority] = cells;
+    if (kind === 'Group' && validRestockGroupId_(groupId) && typeof name === 'string' &&
+        name.trim() === name && name.length > 0 && name.length <= 80 && !/[\u0000-\u001F\u007F]/.test(name) &&
+        !groupIds.has(groupId) && !groupNames.has(name.toLowerCase())) {
+      groupIds.add(groupId);
+      groupNames.add(name.toLowerCase());
+      return { kind, id: groupId, name };
+    }
+    if (kind === 'Item' && (groupId === null || validRestockGroupId_(groupId)) &&
+        Number.isInteger(sheetId) && sheetId >= 0 && stockItemRow_(rowIndex) &&
+        typeof itemName === 'string' && itemName && RESTOCK_PRIORITIES.includes(priority)) {
+      const itemKey = sheetId + ':' + rowIndex;
+      if (!itemKeys.has(itemKey)) {
+        itemKeys.add(itemKey);
+        return { kind, groupId, sheetId, rowIndex, itemName, priority };
+      }
+    }
+    stockFail_('unavailable', 'The restock plan tab contains an invalid entry.');
+  });
+  trimRestockRecords_(records);
+  return { sheetId: sheet.sheetId, rowCount, records };
+}
+
+function validRestockGroupId_(value) {
+  return typeof value === 'string' && RESTOCK_GROUP_ID_PATTERN.test(value);
+}
+
+function restockGroupIndex_(state, id) {
+  return state.restockPlan.records.findIndex(record => record?.kind === 'Group' && record.id === id);
+}
+
+function restockItemIndex_(state, sheetId, rowIndex) {
+  return state.restockPlan.records.findIndex(record => record?.kind === 'Item' &&
+    record.sheetId === sheetId && record.rowIndex === rowIndex);
+}
+
+function stockRestockSettings_(state, category, rowIndex) {
+  const itemName = stockLabel_(category.rows[rowIndex - FIRST_ITEM_ROW][0]);
+  const record = state.restockPlan.records[restockItemIndex_(state, category.sheetId, rowIndex)];
+  if (!itemName || record?.itemName !== itemName) return null;
+  const groupId = restockGroupIndex_(state, record.groupId) >= 0 ? record.groupId : null;
+  return { priority: record.priority, groupId };
+}
+
+function restockItemFields_(state, operation, previous) {
+  const priority = operation.restockPriority === undefined ? (previous?.priority ?? 'normal') : operation.restockPriority;
+  const groupId = operation.substituteGroupId === undefined ? (previous?.groupId ?? null) : operation.substituteGroupId;
+  if (!RESTOCK_PRIORITIES.includes(priority)) {
+    stockFail_('invalid_request', 'Choose Emergency, Normal, or Not required for the restock priority.');
+  }
+  if (groupId !== null && (!validRestockGroupId_(groupId) || restockGroupIndex_(state, groupId) < 0)) {
+    stockFail_('invalid_request', 'Choose an existing substitute group.');
+  }
+  return { priority, groupId };
+}
+
+function planRestockGroup_(state, operation, requests) {
+  const { id, create } = operation;
+  if (!validRestockGroupId_(id)) stockFail_('invalid_request', 'The substitute group must include a valid ID.');
+  const index = restockGroupIndex_(state, id);
+  const { records } = state.restockPlan;
+  if (operation.type === 'deleteGroup') {
+    if (index < 0) stockFail_('invalid_request', 'This substitute group is no longer available.');
+    writeRestockRecord_(state, index, null, requests);
+    records.forEach((record, recordIndex) => {
+      if (record?.kind !== 'Item' || record.groupId !== id) return;
+      writeRestockRecord_(state, recordIndex, record.priority === 'normal' ? null : { ...record, groupId: null }, requests);
+    });
+    return;
+  }
+
+  if (create !== undefined && typeof create !== 'boolean') {
+    stockFail_('invalid_request', 'The substitute group must specify a valid create option.');
+  }
+  const name = stockText_(operation.name, 80, 'Substitute group name');
+  if (create && index >= 0 && records[index].name !== name) {
+    stockFail_('invalid_request', 'This substitute group ID is already in use.');
+  }
+  if (!create && index < 0) stockFail_('invalid_request', 'This substitute group is no longer available.');
+  if (records.some(record => record?.kind === 'Group' && record.id !== id && record.name.toLowerCase() === name.toLowerCase())) {
+    stockFail_('invalid_request', 'Choose a substitute group name that is not already in use.');
+  }
+  writeRestockRecord_(state, index, { kind: 'Group', id, name }, requests);
+}
+
+function writeRestockItem_(state, sheetId, rowIndex, itemName, settings, requests) {
+  const { groupId, priority } = settings;
+  const record = priority === 'normal' && groupId === null ? null : { kind: 'Item', groupId, sheetId, rowIndex, itemName, priority };
+  writeRestockRecord_(state, restockItemIndex_(state, sheetId, rowIndex), record, requests);
+}
+
+function clearRestockItem_(state, sheetId, rowIndex, requests) {
+  writeRestockRecord_(state, restockItemIndex_(state, sheetId, rowIndex), null, requests);
+}
+
+function trimRestockRecords_(records) {
+  while (records.length && records[records.length - 1] === null) records.pop();
+}
+
+function writeRestockRecord_(state, index, record, requests) {
+  const plan = state.restockPlan;
+  if (record === null) {
+    if (index < 0) return;
+    plan.records[index] = null;
+    trimRestockRecords_(plan.records);
+    requests.push(clearStockRows_(plan.sheetId, index + 2, 1, RESTOCK_COLUMNS.length));
+    return;
+  }
+  if (index >= 0 && JSON.stringify(plan.records[index]) === JSON.stringify(record)) return;
+  if (plan.sheetId === null) planRestockTab_(state, requests);
+  if (index < 0) {
+    const available = plan.records.indexOf(null);
+    index = available < 0 ? plan.records.length : available;
+  }
+  const row = index + 2;
+  if (row > plan.rowCount) {
+    const length = 100;
+    requests.push({ appendDimension: { sheetId: plan.sheetId, dimension: 'ROWS', length } });
+    plan.rowCount += length;
+  }
+  plan.records[index] = record;
+  const values = record.kind === 'Group'
+    ? [record.kind, record.id, record.name, null, null, null, null]
+    : [record.kind, record.groupId, null, record.sheetId, record.rowIndex, record.itemName, record.priority];
+  requests.push(writeStockRow_(plan.sheetId, row, 0, values));
+}
+
+function planRestockTab_(state, requests) {
+  const { layout, restockPlan } = state;
+  if (layout.titleKeys.has(RESTOCK_TAB)) {
+    stockFail_('invalid_request', 'Rename the existing restock plan tab before saving restock settings from the app.');
+  }
+  const sheetId = nextStockSheetId_(layout);
+  restockPlan.sheetId = sheetId;
+  restockPlan.rowCount = 100;
+  requests.push(
+    { addSheet: { properties: { sheetId, title: RESTOCK_TAB, hidden: true,
+      gridProperties: { rowCount: restockPlan.rowCount, columnCount: RESTOCK_COLUMNS.length, frozenRowCount: 1 } } } },
+    { createDeveloperMetadata: { developerMetadata: { metadataKey: RESTOCK_METADATA_KEY, metadataValue: RESTOCK_FORMAT,
+      visibility: 'DOCUMENT', location: { sheetId } } } },
+    writeStockRow_(sheetId, 1, 0, RESTOCK_COLUMNS),
+    { addProtectedRange: { protectedRange: {
+      range: { sheetId },
+      description: 'Kitchen Inventory restock plan',
+      warningOnly: false,
+      editors: { users: [Session.getEffectiveUser().getEmail()] },
+    } } },
+  );
 }
 
 function stockPurchaseLinked_(rowIndex, status, category) {
@@ -758,6 +965,7 @@ function stockNumber_(value) {
 }
 
 function stockValueCell_(value) {
+  if (value === null) return {};
   return { userEnteredValue: typeof value === 'number' ? { numberValue: value } : { stringValue: value } };
 }
 

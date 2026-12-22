@@ -4,11 +4,12 @@ import {
   InventoryItem,
   LowStockItem,
   StockPurchase,
+  SubstituteGroup,
 } from '../types';
+import { toLowStockItem } from './restock';
 import {
   calculateCategoryHealth,
   calculatePercentOfMax,
-  calculateRestockQty,
   calculateStockStatus,
 } from './statusCalculator';
 
@@ -24,6 +25,8 @@ export interface SheetSnapshotData {
   purchaseEditingSupported?: boolean;
   purchaseUnitAndDeleteSupported?: boolean;
   itemMoveSupported?: boolean;
+  substituteGroups?: SubstituteGroup[];
+  restockPlanningSupported?: boolean;
 }
 
 export interface ConflictCheckResult {
@@ -42,9 +45,7 @@ function normalizeText(s: string | undefined | null): string {
 }
 
 /**
- * Compares two lists of InventoryItems in a category strictly by sheet columns A:E
- * (rowIndex, name, unit, maxLimit, minLimit, currentStock), avoiding false positives
- * from formula rounding or recalculation delays.
+ * Compares item values and restock settings, ignoring derived formula values.
  */
 export function haveCategoryItemsChanged(
   baselineItems: InventoryItem[] = [],
@@ -70,7 +71,9 @@ export function haveCategoryItemsChanged(
       normalizeText(a.unit) !== normalizeText(b.unit) ||
       !numbersEqual(a.maxLimit, b.maxLimit) ||
       !numbersEqual(a.minLimit, b.minLimit) ||
-      !numbersEqual(a.currentStock, b.currentStock)
+      !numbersEqual(a.currentStock, b.currentStock) ||
+      (a.restockPriority ?? 'normal') !== (b.restockPriority ?? 'normal') ||
+      (a.substituteGroupId ?? null) !== (b.substituteGroupId ?? null)
     ) {
       return true;
     }
@@ -81,11 +84,11 @@ export function haveCategoryItemsChanged(
 
 /**
  * Compares the downloaded local baseline snapshot against the live Google Sheet snapshot.
- * Checks category tabs list and editable columns A:E across every category.
+ * Checks categories, editable item fields, and substitute groups.
  */
 export function haveSheetSnapshotsChanged(
   baseline: SheetSnapshotData | null,
-  live: Pick<SheetSnapshotData, 'categories' | 'itemsByCategory'>
+  live: Pick<SheetSnapshotData, 'categories' | 'itemsByCategory' | 'substituteGroups'>
 ): ConflictCheckResult {
   if (!baseline) {
     return { changed: true, reason: 'No local baseline snapshot loaded.' };
@@ -113,6 +116,12 @@ export function haveSheetSnapshotsChanged(
         reason: `Items in "${catName}" were modified on Google Sheet.`,
       };
     }
+  }
+
+  const baseGroups = baseline.substituteGroups ?? [];
+  const liveGroups = new Map(live.substituteGroups?.map(group => [group.id, group.name]));
+  if (baseGroups.length !== liveGroups.size || baseGroups.some(group => liveGroups.get(group.id) !== group.name)) {
+    return { changed: true, reason: 'Substitute groups changed on Google Sheet.' };
   }
 
   return { changed: false };
@@ -163,17 +172,7 @@ export function recomputeDerivedSummaries(
       } else if (status === 'Below Min') {
         catBelow++;
         belowMin++;
-        lowStock.push({
-          category: catSummary.category,
-          name: item.name,
-          unit: item.unit,
-          currentStock: item.currentStock,
-          minLimit: item.minLimit,
-          maxLimit: item.maxLimit,
-          qtyToRestock: calculateRestockQty(item.currentStock, item.minLimit, item.maxLimit),
-          status: 'Below Min',
-          sheetRowIndex: item.rowIndex,
-        });
+        lowStock.push(toLowStockItem(item));
       } else if (status === 'Above Max') {
         catAbove++;
         aboveMax++;

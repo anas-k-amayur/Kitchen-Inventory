@@ -1,5 +1,12 @@
 export type StockStatus = 'OK' | 'Below Min' | 'Above Max' | 'Empty';
 
+export type RestockPriority = 'emergency' | 'normal' | 'notRequired';
+
+export interface SubstituteGroup {
+  id: string;
+  name: string;
+}
+
 export type CategoryHealth = 'All Optimal' | 'Restock Needed' | 'Overstocked' | string;
 
 export interface InventoryItem {
@@ -15,6 +22,8 @@ export interface InventoryItem {
   restockQty: number; // Col G: Restock (+) or Excess (-)
   percentOfMax: number; // Col H: 0.0 - 1.0+
   lowIdx?: number | null; // Col I
+  restockPriority?: RestockPriority;
+  substituteGroupId?: string | null;
 }
 
 export interface StockPurchase {
@@ -59,6 +68,13 @@ export interface LowStockItem {
   status: string;
   sheetRowIndex?: number;
 }
+
+export type RestockEntry =
+  | { type: 'item'; priority: Exclude<RestockPriority, 'notRequired'>; item: LowStockItem }
+  | {
+      type: 'group'; priority: Exclude<RestockPriority, 'notRequired'>;
+      group: SubstituteGroup; alternatives: LowStockItem[];
+    };
 
 export interface ConnectedSheet {
   id: string;

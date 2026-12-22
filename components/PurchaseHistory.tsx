@@ -13,7 +13,8 @@ interface PurchaseHistoryProps {
   upgradeRequired: boolean;
   editUpgradeRequired?: boolean;
   unitAndDeleteUpgradeRequired?: boolean;
-  onRecord: (details: PurchaseDetails) => Promise<void>;
+  addStockByDefault?: boolean;
+  onRecord: (details: PurchaseDetails, stockAdded?: number) => Promise<void>;
   onEdit: (purchase: StockPurchase, details: PurchaseDetails) => Promise<void>;
   onDelete: (purchase: StockPurchase) => Promise<void>;
 }
@@ -22,12 +23,12 @@ const PAGE_SIZE = 10;
 const MAX_BUYING_UNIT_LENGTH = 200;
 
 interface PurchaseForm {
-  purchase: StockPurchase | null;
   date: string;
   unit: string;
   quantity: string;
   price: string;
   place: string;
+  stockQuantity: string;
 }
 
 export function formatPurchasePrice(amount: number): string {
@@ -71,67 +72,44 @@ function editableAmount(value: number): string {
   return `0.${'0'.repeat(Number(exponent) - 1)}${significand.replace('.', '')}`;
 }
 
-export function PurchaseHistory({
-  unit, purchases, disabled, upgradeRequired, editUpgradeRequired = false,
-  unitAndDeleteUpgradeRequired = false, onRecord, onEdit, onDelete,
-}: PurchaseHistoryProps) {
-  const [form, setForm] = useState<PurchaseForm | null>(null);
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+interface PurchaseEntryFormProps {
+  unit: string;
+  purchase?: StockPurchase;
+  disabled?: boolean;
+  canChangeUnit?: boolean;
+  stockUpdate?: 'optional' | 'required';
+  onCancel: () => void;
+  onSavingChange?: (saving: boolean) => void;
+  onSubmit: (details: PurchaseDetails, stockAdded?: number) => Promise<void>;
+}
+
+export function PurchaseEntryForm({
+  unit, purchase, disabled = false, canChangeUnit = true, stockUpdate,
+  onCancel, onSavingChange, onSubmit,
+}: PurchaseEntryFormProps) {
+  const [form, setForm] = useState<PurchaseForm>(() => ({
+    date: purchase ? purchaseDateKey(purchase.purchasedAt) : localToday(),
+    unit: purchase?.unit ?? unit,
+    quantity: purchase ? editableAmount(purchase.quantity) : '',
+    price: purchase ? editableAmount(purchase.price) : '',
+    place: purchase?.place ?? '',
+    stockQuantity: '',
+  }));
+  const [addStock, setAddStock] = useState(Boolean(stockUpdate));
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [deleteFailure, setDeleteFailure] = useState<{ id: string; message: string } | null>(null);
-  const isBusy = disabled || saving || deletingId !== null;
-  const canEdit = !upgradeRequired && !editUpgradeRequired;
-  const canChangeUnitAndDelete = !upgradeRequired && !unitAndDeleteUpgradeRequired;
-  const { sorted, averages } = useMemo(() => {
-    const totals = new Map<string, { unit: string; quantity: number; price: number }>();
-    for (const purchase of purchases) {
-      const buyingUnit = purchase.unit.trim();
-      if (!buyingUnit || !(purchase.quantity > 0) || !Number.isFinite(purchase.price)) continue;
-      const key = buyingUnit.toLowerCase();
-      const total = totals.get(key) ?? { unit: buyingUnit, quantity: 0, price: 0 };
-      total.quantity += purchase.quantity;
-      total.price += purchase.price;
-      totals.set(key, total);
-    }
+  const isBusy = disabled || saving;
+  const formUnit = canChangeUnit ? form.unit.trim() : purchase?.unit ?? unit;
+  const differentStockUnit = formUnit.toLowerCase() !== unit.trim().toLowerCase();
 
-    return {
-      // Stable sort keeps later appended purchases first when calendar dates match.
-      sorted: [...purchases].reverse().sort((left, right) =>
-        purchaseDateKey(right.purchasedAt).localeCompare(purchaseDateKey(left.purchasedAt))
-      ),
-      averages: [...totals.entries()]
-        .map(([key, total]) => ({ key, unit: total.unit, price: total.price / total.quantity }))
-        .filter(average => Number.isFinite(average.price)),
-    };
-  }, [purchases]);
-
-  const openForm = (purchase: StockPurchase | null) => {
-    setError('');
-    setForm({
-      purchase,
-      date: purchase ? purchaseDateKey(purchase.purchasedAt) : localToday(),
-      unit: purchase?.unit ?? unit,
-      quantity: purchase ? editableAmount(purchase.quantity) : '',
-      price: purchase ? editableAmount(purchase.price) : '',
-      place: purchase?.place ?? '',
-    });
-  };
-
-  const closeForm = () => {
-    setError('');
-    setForm(null);
-  };
-
-  const updateField = (field: 'date' | 'unit' | 'quantity' | 'price' | 'place', value: string) => {
-    setForm(current => current && { ...current, [field]: value });
+  const updateField = (field: keyof PurchaseForm, value: string) => {
+    setForm(current => ({ ...current, [field]: value }));
   };
 
   const submit = async () => {
-    if (!form || isBusy || upgradeRequired || (form.purchase && !canEdit)) return;
+    if (isBusy) return;
     const canonicalDate = purchaseDateIso(form.date);
-    const buyingUnit = canChangeUnitAndDelete ? form.unit.trim() : form.purchase?.unit ?? unit;
+    const buyingUnit = canChangeUnit ? form.unit.trim() : purchase?.unit ?? unit;
     const quantity = parseAmount(form.quantity);
     const price = parseAmount(form.price);
     const place = form.place.trim();
@@ -161,27 +139,177 @@ export function PurchaseHistory({
       return;
     }
 
+    const stockAdded = addStock ? (differentStockUnit ? parseAmount(form.stockQuantity) : quantity) : undefined;
+    if (stockAdded !== undefined && (!Number.isFinite(stockAdded) || stockAdded <= 0)) {
+      setError('Enter the stock quantity received in ' + unit + '.');
+      return;
+    }
+
     setError('');
     setSaving(true);
-    const originalDate = form.purchase?.purchasedAt;
+    onSavingChange?.(true);
+    const originalDate = purchase?.purchasedAt;
     const purchasedAt = originalDate && purchaseDateKey(originalDate) === canonicalDate.slice(0, 10)
       ? originalDate
       : canonicalDate;
     const details = { purchasedAt, quantity, price, place, unit: buyingUnit };
     try {
-      if (form.purchase) {
-        await onEdit(form.purchase, details);
-      } else {
-        await onRecord(details);
-        setVisibleCount(PAGE_SIZE);
-      }
-      closeForm();
+      await onSubmit(details, stockAdded);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'The purchase could not be saved.');
     } finally {
       setSaving(false);
+      onSavingChange?.(false);
     }
   };
+
+  return (
+    <View style={styles.form}>
+      <Text style={styles.label}>Purchase date</Text>
+      <TextInput
+        accessibilityLabel="Purchase date"
+        accessibilityHint="Use four-digit year, two-digit month, and two-digit day."
+        style={styles.input}
+        autoCapitalize="none"
+        autoCorrect={false}
+        placeholder="YYYY-MM-DD"
+        placeholderTextColor={Colors.textMuted}
+        value={form.date}
+        onChangeText={value => updateField('date', value)}
+        maxLength={10}
+        editable={!isBusy}
+      />
+      <Text style={styles.label}>Buying unit</Text>
+      <TextInput
+        accessibilityLabel="Buying unit"
+        accessibilityHint={canChangeUnit ? 'Enter the unit on your receipt, such as kg or packs.' : undefined}
+        style={[styles.input, !canChangeUnit && styles.readOnlyInput]}
+        autoCapitalize="none"
+        autoCorrect={false}
+        placeholder="kg, pcs, packs"
+        placeholderTextColor={Colors.textMuted}
+        value={canChangeUnit ? form.unit : formUnit}
+        onChangeText={value => updateField('unit', value)}
+        maxLength={MAX_BUYING_UNIT_LENGTH}
+        editable={canChangeUnit && !isBusy}
+      />
+      <Text style={styles.label}>{formUnit ? `Quantity bought (${formUnit})` : 'Quantity bought'}</Text>
+      <TextInput
+        accessibilityLabel={formUnit ? `Quantity bought in ${formUnit}` : 'Quantity bought'}
+        style={styles.input}
+        keyboardType="decimal-pad"
+        value={form.quantity}
+        onChangeText={value => updateField('quantity', value)}
+        editable={!isBusy}
+      />
+      <Text style={styles.label}>Total price paid</Text>
+      <TextInput
+        accessibilityLabel="Total price paid"
+        style={styles.input}
+        keyboardType="decimal-pad"
+        value={form.price}
+        onChangeText={value => updateField('price', value)}
+        editable={!isBusy}
+      />
+      <Text style={styles.label}>Store or place</Text>
+      <TextInput
+        accessibilityLabel="Store or place"
+        style={styles.input}
+        autoCapitalize="words"
+        value={form.place}
+        onChangeText={value => updateField('place', value)}
+        maxLength={200}
+        editable={!isBusy}
+      />
+      {stockUpdate === 'optional' && (
+        <TouchableOpacity
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: addStock, disabled: isBusy }}
+          disabled={isBusy}
+          onPress={() => setAddStock(current => !current)}
+          style={styles.toggleButton}
+        >
+          <Ionicons name={addStock ? 'checkbox-outline' : 'square-outline'} size={20} color={Colors.primary} />
+          <Text style={styles.action}>Add this purchase to current stock</Text>
+        </TouchableOpacity>
+      )}
+      {addStock && differentStockUnit && (
+        <>
+          <Text style={styles.label}>{'Quantity received (' + unit + ')'}</Text>
+          <TextInput
+            accessibilityLabel={'Quantity received in ' + unit}
+            style={styles.input}
+            keyboardType="decimal-pad"
+            value={form.stockQuantity}
+            onChangeText={value => updateField('stockQuantity', value)}
+            editable={!isBusy}
+          />
+        </>
+      )}
+      {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+      <View style={styles.formActions}>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityState={{ disabled: saving }}
+          disabled={saving}
+          onPress={onCancel}
+          style={[styles.cancelButton, saving && styles.disabled]}
+        >
+          <Text style={styles.action}>Cancel</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityState={{ busy: saving, disabled: isBusy }}
+          disabled={isBusy}
+          onPress={submit}
+          style={[styles.saveButton, isBusy && styles.disabled]}
+        >
+          <Ionicons name="checkmark" size={18} color={Colors.textLight} />
+          <Text style={styles.saveLabel}>
+            {saving ? 'Saving purchase...' : purchase ? 'Save changes' : addStock ? 'Save purchase and stock' : 'Save purchase'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
+
+export function PurchaseHistory({
+  unit, purchases, disabled, upgradeRequired, editUpgradeRequired = false, addStockByDefault = false,
+  unitAndDeleteUpgradeRequired = false, onRecord, onEdit, onDelete,
+}: PurchaseHistoryProps) {
+  const [form, setForm] = useState<{ purchase: StockPurchase | null } | null>(null);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteFailure, setDeleteFailure] = useState<{ id: string; message: string } | null>(null);
+  const isBusy = disabled || saving || deletingId !== null;
+  const canEdit = !upgradeRequired && !editUpgradeRequired;
+  const canChangeUnitAndDelete = !upgradeRequired && !unitAndDeleteUpgradeRequired;
+  const { sorted, averages } = useMemo(() => {
+    const totals = new Map<string, { unit: string; quantity: number; price: number }>();
+    for (const purchase of purchases) {
+      const buyingUnit = purchase.unit.trim();
+      if (!buyingUnit || !(purchase.quantity > 0) || !Number.isFinite(purchase.price)) continue;
+      const key = buyingUnit.toLowerCase();
+      const total = totals.get(key) ?? { unit: buyingUnit, quantity: 0, price: 0 };
+      total.quantity += purchase.quantity;
+      total.price += purchase.price;
+      totals.set(key, total);
+    }
+
+    return {
+      // Stable sort keeps later appended purchases first when calendar dates match.
+      sorted: [...purchases].reverse().sort((left, right) =>
+        purchaseDateKey(right.purchasedAt).localeCompare(purchaseDateKey(left.purchasedAt))
+      ),
+      averages: [...totals.entries()]
+        .map(([key, total]) => ({ key, unit: total.unit, price: total.price / total.quantity }))
+        .filter(average => Number.isFinite(average.price)),
+    };
+  }, [purchases]);
+
+  const closeForm = () => setForm(null);
 
   const confirmDelete = (purchase: StockPurchase) => {
     if (isBusy || !canChangeUnitAndDelete) return;
@@ -213,96 +341,6 @@ export function PurchaseHistory({
     );
   };
 
-  const renderForm = () => {
-    if (!form || upgradeRequired || (form.purchase && !canEdit)) return null;
-    const formUnit = canChangeUnitAndDelete ? form.unit.trim() : form.purchase?.unit ?? unit;
-
-    return (
-      <View style={styles.form}>
-        <Text style={styles.label}>Purchase date</Text>
-        <TextInput
-          accessibilityLabel="Purchase date"
-          accessibilityHint="Use four-digit year, two-digit month, and two-digit day."
-          style={styles.input}
-          autoCapitalize="none"
-          autoCorrect={false}
-          placeholder="YYYY-MM-DD"
-          placeholderTextColor={Colors.textMuted}
-          value={form.date}
-          onChangeText={value => updateField('date', value)}
-          maxLength={10}
-          editable={!isBusy}
-        />
-        <Text style={styles.label}>Buying unit</Text>
-        <TextInput
-          accessibilityLabel="Buying unit"
-          accessibilityHint={canChangeUnitAndDelete ? 'Enter the unit on your receipt, such as kg or packs.' : undefined}
-          style={[styles.input, !canChangeUnitAndDelete && styles.readOnlyInput]}
-          autoCapitalize="none"
-          autoCorrect={false}
-          placeholder="kg, pcs, packs"
-          placeholderTextColor={Colors.textMuted}
-          value={canChangeUnitAndDelete ? form.unit : formUnit}
-          onChangeText={value => updateField('unit', value)}
-          maxLength={MAX_BUYING_UNIT_LENGTH}
-          editable={canChangeUnitAndDelete && !isBusy}
-        />
-        <Text style={styles.label}>{formUnit ? `Quantity bought (${formUnit})` : 'Quantity bought'}</Text>
-        <TextInput
-          accessibilityLabel={formUnit ? `Quantity bought in ${formUnit}` : 'Quantity bought'}
-          style={styles.input}
-          keyboardType="decimal-pad"
-          value={form.quantity}
-          onChangeText={value => updateField('quantity', value)}
-          editable={!isBusy}
-        />
-        <Text style={styles.label}>Total price paid</Text>
-        <TextInput
-          accessibilityLabel="Total price paid"
-          style={styles.input}
-          keyboardType="decimal-pad"
-          value={form.price}
-          onChangeText={value => updateField('price', value)}
-          editable={!isBusy}
-        />
-        <Text style={styles.label}>Store or place</Text>
-        <TextInput
-          accessibilityLabel="Store or place"
-          style={styles.input}
-          autoCapitalize="words"
-          value={form.place}
-          onChangeText={value => updateField('place', value)}
-          maxLength={200}
-          editable={!isBusy}
-        />
-        {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-        <View style={styles.formActions}>
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityState={{ disabled: saving }}
-            disabled={saving}
-            onPress={closeForm}
-            style={[styles.cancelButton, saving && styles.disabled]}
-          >
-            <Text style={styles.action}>Cancel</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityState={{ busy: saving, disabled: isBusy }}
-            disabled={isBusy}
-            onPress={submit}
-            style={[styles.saveButton, isBusy && styles.disabled]}
-          >
-            <Ionicons name="checkmark" size={18} color={Colors.textLight} />
-            <Text style={styles.saveLabel}>
-              {saving ? 'Saving purchase...' : form.purchase ? 'Save changes' : 'Save purchase'}
-            </Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-    );
-  };
-
   const recording = form !== null && !form.purchase;
   return (
     <View style={styles.section}>
@@ -323,7 +361,7 @@ export function PurchaseHistory({
           accessibilityRole="button"
           accessibilityState={{ disabled: isBusy }}
           disabled={isBusy}
-          onPress={() => openForm(null)}
+          onPress={() => setForm({ purchase: null })}
           style={[styles.toggleButton, isBusy && styles.disabled]}
         >
           <Ionicons name="add-circle-outline" size={19} color={Colors.primary} />
@@ -331,7 +369,21 @@ export function PurchaseHistory({
         </TouchableOpacity>
       )}
 
-      {recording && renderForm()}
+      {recording && !upgradeRequired && (
+        <PurchaseEntryForm
+          unit={unit}
+          disabled={disabled || deletingId !== null}
+          canChangeUnit={canChangeUnitAndDelete}
+          stockUpdate={addStockByDefault ? 'optional' : undefined}
+          onCancel={closeForm}
+          onSavingChange={setSaving}
+          onSubmit={async (details, stockAdded) => {
+            await onRecord(details, stockAdded);
+            setVisibleCount(PAGE_SIZE);
+            closeForm();
+          }}
+        />
+      )}
       {!upgradeRequired && unitAndDeleteUpgradeRequired && (
         <Text style={styles.muted}>
           {editUpgradeRequired
@@ -361,7 +413,7 @@ export function PurchaseHistory({
                   accessibilityLabel={`Edit purchase from ${purchase.place}${date ? ` on ${date}` : ''}`}
                   accessibilityState={{ disabled: isBusy }}
                   disabled={isBusy}
-                  onPress={() => openForm(purchase)}
+                  onPress={() => setForm({ purchase })}
                   style={[styles.editButton, isBusy && styles.disabled]}
                 >
                   <Ionicons name="create-outline" size={17} color={Colors.primary} />
@@ -389,7 +441,20 @@ export function PurchaseHistory({
             {deleteFailure?.id === purchase.id && (
               <Text accessibilityRole="alert" style={styles.error}>{deleteFailure.message}</Text>
             )}
-            {editing && renderForm()}
+            {editing && canEdit && (
+              <PurchaseEntryForm
+                purchase={purchase}
+                unit={unit}
+                disabled={disabled || deletingId !== null}
+                canChangeUnit={canChangeUnitAndDelete}
+                onCancel={closeForm}
+                onSavingChange={setSaving}
+                onSubmit={async details => {
+                  await onEdit(purchase, details);
+                  closeForm();
+                }}
+              />
+            )}
           </View>
         );
       })}

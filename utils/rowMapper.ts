@@ -1,4 +1,5 @@
 import { CategoryCapacity, InventoryItem, CategorySummary, DashboardKPIs, LowStockItem } from '../types';
+import { isRestockPriority, isSubstituteGroupId } from './restockMetadata';
 import { calculateCategoryHealth, calculatePercentOfMax, calculateRestockQty, calculateStockStatus } from './statusCalculator';
 
 export const SHEET_CONSTANTS = {
@@ -14,11 +15,12 @@ export const SHEET_CONSTANTS = {
 };
 
 /**
- * Parses category items from raw Google Sheets API values (Rows 7 to 18, Cols A:I)
+ * Parses category rows A:I and the optional restock fields supplied by the private sync endpoint.
  */
 export function parseCategoryRows(
   categoryName: string,
-  rawRows: (string | number | null | undefined)[][]
+  rawRows: (string | number | null | undefined)[][],
+  includeRestockMetadata = false
 ): InventoryItem[] {
   const items: InventoryItem[] = [];
 
@@ -54,6 +56,8 @@ export function parseCategoryRows(
 
     // Col I: LowIdx helper
     const lowIdx = row[8] !== undefined && row[8] !== '' ? Number(row[8]) : null;
+    const restockPriority = row[9];
+    const substituteGroupId = row[10];
 
     items.push({
       id: `${categoryName}_${rowNumber}`,
@@ -68,6 +72,8 @@ export function parseCategoryRows(
       restockQty,
       percentOfMax,
       lowIdx,
+      ...(includeRestockMetadata && isRestockPriority(restockPriority) ? { restockPriority } : {}),
+      ...(includeRestockMetadata && isSubstituteGroupId(substituteGroupId) ? { substituteGroupId } : {}),
     });
   }
 

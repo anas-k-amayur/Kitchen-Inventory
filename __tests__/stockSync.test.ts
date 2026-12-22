@@ -330,3 +330,103 @@ test.each([
   expect(() => applyStockOperations(base, [{ ...moveItem, ...override }])).toThrow(message);
   expect(base.itemsByCategory).toEqual(moveInventory.itemsByCategory);
 });
+
+const groupId = 'cf22f3b5-2217-4661-9615-cbf3e741f8fc';
+const createGroup = { type: 'saveGroup', id: groupId, name: 'Flour choices', create: true } as const;
+const renameGroup = { type: 'saveGroup', id: groupId, name: 'Baking flour' } as const;
+const groupItem = {
+  type: 'item', category: 'Flour', rowIndex: 7, name: 'Wheat flour', unit: 'kg',
+  maxLimit: 5, minLimit: 1, currentStock: 2, restockPriority: 'emergency', substituteGroupId: groupId,
+} as const;
+
+test('persists offline group creation and membership once through a lost response and restart, then syncs a rename', async () => {
+  const { open, transport } = setup();
+  transport.read.mockResolvedValueOnce({ ...moveInventory, revision: '1', restockPlanningSupported: true });
+  transport.commit.mockRejectedValueOnce(new Error('Response lost')).mockResolvedValueOnce({ revision: '2' })
+    .mockResolvedValueOnce({ revision: '3' });
+  const sync = open();
+  await sync.refresh();
+  const operations = [createGroup, groupItem];
+  await sync.enqueueEdit(base => ({ operations, snapshot: applyStockOperations(base, operations) }));
+  await sync.flush();
+
+  const reopened = open();
+  expect(await reopened.getState()).toMatchObject({
+    pending: [{ operations }],
+    snapshot: {
+      substituteGroups: [{ id: groupId, name: 'Flour choices' }],
+      itemsByCategory: { Flour: [{ restockPriority: 'emergency', substituteGroupId: groupId }] },
+    },
+  });
+  await reopened.enqueueEdit(base => ({ operations: [renameGroup], snapshot: applyStockOperations(base, [renameGroup]) }));
+  expect(await reopened.flush()).toMatchObject({
+    revision: '3', pending: [], snapshot: { substituteGroups: [{ id: groupId, name: 'Baking flour' }] },
+  });
+  expect(transport.commit.mock.calls[0]).toEqual(transport.commit.mock.calls[1]);
+  expect(transport.commit.mock.calls[2][0]).toMatchObject({ revision: '2', operations: [renameGroup] });
+});
+
+test('keeps group metadata through stock edits and item moves, then deletes the group without altering stock or purchase history', () => {
+  const base = { ...snapshot(), ...moveInventory, purchases: [purchase] };
+  const grouped = applyStockOperations(base, [createGroup, groupItem, stockEdit]);
+  expect(grouped.itemsByCategory.Flour[0]).toMatchObject({ currentStock: 4, restockPriority: 'emergency', substituteGroupId: groupId });
+
+  const moved = applyStockOperations(grouped, [moveItem]);
+  expect(moved.itemsByCategory.Pantry[0]).toMatchObject({ restockPriority: 'emergency', substituteGroupId: groupId });
+  const deleted = applyStockOperations(moved, [{ type: 'deleteGroup', id: groupId }]);
+  expect(deleted.substituteGroups).toEqual([]);
+  expect(deleted.itemsByCategory.Pantry[0]).toEqual({ ...moved.itemsByCategory.Pantry[0], substituteGroupId: null });
+  expect(deleted.purchases).toEqual(moved.purchases);
+  expect(base.itemsByCategory.Flour[0]).not.toHaveProperty('substituteGroupId');
+});
+
+test('updates only restock metadata when assigning a group from the group manager', () => {
+  const original = { ...moveInventory.itemsByCategory.Flour[0], lowIdx: 7, percentOfMax: 0.403 };
+  const base = { ...snapshot(), ...moveInventory, itemsByCategory: { ...moveInventory.itemsByCategory, Flour: [original] } };
+  const state = applyStockOperations(base, [createGroup, {
+    type: 'setRestockSettings', category: 'Flour', rowIndex: 7, restockPriority: 'emergency', substituteGroupId: groupId,
+  }]);
+  expect(state.itemsByCategory.Flour[0]).toEqual({ ...original, restockPriority: 'emergency', substituteGroupId: groupId });
+  expect(state.itemsByCategory.Pantry).toEqual(moveInventory.itemsByCategory.Pantry);
+});
+
+test('clears or switches membership without changing priority and prevents duplicate groups or stale renames', () => {
+  const secondId = '9a3bc803-c9a0-424b-8c19-d01da69c9b95';
+  const base = { ...snapshot(), ...moveInventory };
+  const grouped = applyStockOperations(base, [createGroup, groupItem, createGroup]);
+  expect(grouped.substituteGroups).toEqual([{ id: groupId, name: 'Flour choices' }]);
+  expect(() => applyStockOperations(grouped, [{ ...createGroup, id: secondId, name: 'flour choices' }])).toThrow('already exists');
+  expect(() => applyStockOperations(base, [renameGroup])).toThrow('no longer exists');
+  expect(() => applyStockOperations(base, [groupItem])).toThrow('no longer exists');
+
+  const { restockPriority, ...membershipChange } = groupItem;
+  const switched = applyStockOperations(grouped, [
+    { ...createGroup, id: secondId, name: 'Other flour' },
+    { ...membershipChange, substituteGroupId: secondId },
+  ]);
+  expect(switched.itemsByCategory.Flour[0]).toMatchObject({ substituteGroupId: secondId, restockPriority });
+
+  const independent = applyStockOperations(switched, [{ ...membershipChange, substituteGroupId: null }]);
+  expect(independent.itemsByCategory.Flour[0]).toMatchObject({ substituteGroupId: null, restockPriority });
+});
+
+test('queues the purchased item stock and actual purchase history together and retains the other alternative', async () => {
+  const { open, transport } = setup();
+  const header = { ...snapshot(), ...moveInventory };
+  const prepared = applyStockOperations(header, [
+    createGroup,
+    { ...groupItem, minLimit: 3, currentStock: 0 },
+    { ...pantryItem, type: 'item', substituteGroupId: groupId },
+  ]);
+  transport.read.mockResolvedValueOnce({ ...prepared, revision: '1' });
+  const sync = open();
+  await sync.refresh();
+
+  const operations: StockOperation[] = [purchaseEdit, { ...stockEdit, newStock: 2 }];
+  const state = await sync.enqueueEdit(base => ({ operations, snapshot: applyStockOperations(base, operations) }));
+  expect(state.snapshot.itemsByCategory.Flour[0]).toMatchObject({ currentStock: 2, stockStatus: 'Below Min', substituteGroupId: groupId });
+  expect(state.snapshot.itemsByCategory.Pantry).toEqual(prepared.itemsByCategory.Pantry);
+  expect(state.snapshot.purchases).toEqual([purchase]);
+  await sync.flush();
+  expect(transport.commit).toHaveBeenCalledWith({ revision: '1', requestId: 'request-1', operations });
+});

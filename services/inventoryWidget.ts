@@ -1,6 +1,6 @@
 import { requireOptionalNativeModule } from 'expo';
 import { Platform } from 'react-native';
-import type { CategorySummary, DashboardKPIs, InventoryItem, LowStockItem } from '../types';
+import type { CategorySummary, InventoryItem, RestockEntry } from '../types';
 import { formatStockValue } from '../utils/smartStepper';
 
 interface InventoryWidgetModule {
@@ -27,24 +27,26 @@ function quantityLabel(quantity: number, unit: string, name: string): string {
 }
 
 export function publishInventoryWidget(
-  kpis: DashboardKPIs,
   categories: CategorySummary[],
   itemsByCategory: Record<string, InventoryItem[]>,
-  lowStock: LowStockItem[],
+  restock: readonly RestockEntry[],
 ): void {
   if (!nativeWidget) return;
 
   const items = categories.flatMap(({ category }) =>
-    (itemsByCategory[category] ?? []).filter(item => item.name.trim())
+    (itemsByCategory[category] ?? []).filter(item => item.name.trim() && item.restockPriority !== 'notRequired')
   );
-  const restockRows = lowStock.slice(0, MAX_PREVIEW_ROWS)
-    .map(item => quantityLabel(item.qtyToRestock, item.unit, item.name));
+  const restockRows = restock.slice(0, MAX_PREVIEW_ROWS).map(entry => {
+    const label = entry.type === 'group' ? `${entry.group.name} · Buy any one` :
+      quantityLabel(entry.item.qtyToRestock, entry.item.unit, entry.item.name);
+    return entry.priority === 'emergency' ? `Emergency · ${label}` : label;
+  });
 
   updateWidget(JSON.stringify({
     dashboard: {
-      summary: kpis.totalItems + ' items · ' + lowStock.length + ' to buy',
+      summary: items.length + ' items · ' + restock.length + ' to buy',
       rows: restockRows,
-      totalRows: lowStock.length,
+      totalRows: restock.length,
     },
     inventory: {
       summary: items.length + ' items in stock list',
@@ -53,9 +55,9 @@ export function publishInventoryWidget(
       totalRows: items.length,
     },
     restock: {
-      summary: lowStock.length ? lowStock.length + ' to buy' : 'Nothing to restock',
+      summary: restock.length ? restock.length + ' to buy' : 'Nothing to restock',
       rows: restockRows,
-      totalRows: lowStock.length,
+      totalRows: restock.length,
     },
   }));
 }

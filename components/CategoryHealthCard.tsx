@@ -27,7 +27,7 @@ export const CategoryHealthCard: React.FC<CategoryHealthCardProps> = ({
             {category.totalItems} {category.totalItems === 1 ? 'item' : 'items'}
           </Text>
         </View>
-        <StatusBadge status={category.categoryHealth} size="small" />
+        <StatusBadge status={category.categoryHealth === 'Restock Needed' ? 'Below Min' : category.categoryHealth} size="small" />
       </View>
 
       <View style={styles.statsRow}>

@@ -48,7 +48,11 @@ export const ItemStockCard: React.FC<ItemStockCardProps> = ({
           <Text style={styles.itemName} numberOfLines={1}>
             {item.name}
           </Text>
-          <Text style={styles.unitText}>{item.unit}</Text>
+          <Text style={styles.unitText}>
+            {item.unit}
+            {item.restockPriority === 'emergency' && <Text style={styles.emergencyText}> · Emergency</Text>}
+            {item.restockPriority === 'notRequired' && ' · Not Required'}
+          </Text>
         </View>
 
         <View pointerEvents="none">
@@ -144,6 +148,7 @@ export const ItemStockCard: React.FC<ItemStockCardProps> = ({
 };
 
 const styles = StyleSheet.create({
+  emergencyText: { color: Colors.dangerText, fontWeight: Typography.fontWeights.semibold },
   card: {
     backgroundColor: Colors.surface,
     borderRadius: BorderRadius.lg,

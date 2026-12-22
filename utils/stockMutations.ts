@@ -1,8 +1,31 @@
-import { CategorySummary, InventoryItem } from '../types';
+import { CategorySummary, InventoryItem, SubstituteGroup } from '../types';
 import type { StockOperation } from '../services/stockSync';
+import { isRestockPriority, isSubstituteGroupId, isSubstituteGroupName } from './restockMetadata';
 import { SHEET_CONSTANTS } from './rowMapper';
 import { recomputeDerivedSummaries, SheetSnapshotData } from './syncConflict';
 import { calculatePercentOfMax, calculateRestockQty, calculateStockStatus } from './statusCalculator';
+
+type ItemRestockFields = Pick<InventoryItem, 'restockPriority' | 'substituteGroupId'>;
+
+function mergeRestockFields(
+  existing: InventoryItem | undefined,
+  changes: ItemRestockFields,
+  substituteGroups: SubstituteGroup[] | undefined,
+): ItemRestockFields {
+  const { restockPriority: priorityChange, substituteGroupId: groupChange } = changes;
+  if (priorityChange !== undefined && !isRestockPriority(priorityChange)) {
+    throw new Error('Choose a valid restock priority.');
+  }
+  if (groupChange != null && !substituteGroups?.some(group => group.id === groupChange)) {
+    throw new Error('This substitute group no longer exists.');
+  }
+  const restockPriority = priorityChange ?? existing?.restockPriority;
+  const substituteGroupId = groupChange === undefined ? existing?.substituteGroupId : groupChange;
+  return {
+    ...(restockPriority !== undefined ? { restockPriority } : {}),
+    ...(substituteGroupId !== undefined ? { substituteGroupId } : {}),
+  };
+}
 
 export function applyStockOperations(
   base: SheetSnapshotData,
@@ -14,7 +37,40 @@ export function applyStockOperations(
   );
   const categories = [...base.categories];
   let purchases = base.purchases;
+  let substituteGroups = base.substituteGroups;
   for (const operation of operations) {
+    if (operation.type === 'saveGroup') {
+      const { id, create } = operation;
+      const name = operation.name.trim();
+      if (!isSubstituteGroupId(id) || !isSubstituteGroupName(name)) {
+        throw new Error('Use a group name between 1 and 80 characters.');
+      }
+      const groups = substituteGroups ?? [];
+      const existing = groups.find(group => group.id === id);
+      if (create && existing) {
+        if (existing.name === name) continue;
+        throw new Error('This substitute group already exists.');
+      }
+      if (!create && !existing) throw new Error('This substitute group no longer exists.');
+      if (groups.some(group => group.id !== id && group.name.toLowerCase() === name.toLowerCase())) {
+        throw new Error('A substitute group with this name already exists.');
+      }
+      substituteGroups = existing ? groups.map(group => group.id === id ? { id, name } : group) : [...groups, { id, name }];
+      continue;
+    }
+    if (operation.type === 'deleteGroup') {
+      const { id } = operation;
+      if (!substituteGroups?.some(group => group.id === id)) {
+        throw new Error('This substitute group no longer exists.');
+      }
+      substituteGroups = substituteGroups.filter(group => group.id !== id);
+      for (const [category, items] of Object.entries(itemsByCategory)) {
+        itemsByCategory[category] = items.map(item => item.substituteGroupId === id
+          ? { ...item, substituteGroupId: null }
+          : item);
+      }
+      continue;
+    }
     if (operation.type === 'purchase') {
       const purchase = operation.purchase;
       const item = itemsByCategory[purchase.category]?.find(value => value.rowIndex === purchase.rowIndex);
@@ -74,6 +130,12 @@ export function applyStockOperations(
     if (operation.type === 'stock' && !existing) {
       throw new Error('This item has changed. Reopen it to update the stock.');
     }
+    const restockFields = mergeRestockFields(existing, operation.type === 'stock' ? {} : operation, substituteGroups);
+    if (operation.type === 'setRestockSettings') {
+      if (!existing) throw new Error('This item has changed. Reopen it to update restock settings.');
+      itemsByCategory[category] = items.map(item => item === existing ? { ...item, ...restockFields } : item);
+      continue;
+    }
     let targetCategory = category;
     let targetRowIndex = rowIndex;
     let targetItems = items;
@@ -114,6 +176,7 @@ export function applyStockOperations(
       stockStatus: calculateStockStatus(currentStock, minLimit, maxLimit, name),
       restockQty: calculateRestockQty(currentStock, minLimit, maxLimit),
       percentOfMax: calculatePercentOfMax(currentStock, maxLimit),
+      ...restockFields,
     };
     itemsByCategory[targetCategory] = [...targetItems.filter(value => value.rowIndex !== targetRowIndex), item]
       .sort((a, b) => a.rowIndex - b.rowIndex);
@@ -123,5 +186,6 @@ export function applyStockOperations(
     ...recomputeDerivedSummaries(categories, itemsByCategory),
     itemsByCategory,
     ...(purchases ? { purchases } : {}),
+    ...(substituteGroups ? { substituteGroups } : {}),
   };
 }
