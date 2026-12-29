@@ -319,12 +319,28 @@ test('moves stock and linked purchase history offline and retries the same opera
   expect(transport.commit.mock.calls[1]).toEqual(transport.commit.mock.calls[0]);
 });
 
+test('moves an item and its purchase history into the last available slot of a 100-item category', () => {
+  const pantry = Array.from({ length: 99 }, (_, i) => ({
+    ...pantryItem, id: `Pantry_${7 + i}`, rowIndex: 7 + i, name: `Pantry item ${i + 1}`,
+  }));
+  const base = {
+    ...snapshot(), ...moveInventory, purchases: [purchase],
+    itemsByCategory: { ...moveInventory.itemsByCategory, Pantry: pantry },
+  };
+  const moved = applyStockOperations(base, [{ ...moveItem, destinationRowIndex: 106 }]);
+  expect(moved.itemsByCategory.Flour).toHaveLength(0);
+  expect(moved.itemsByCategory.Pantry).toHaveLength(100);
+  expect(moved.itemsByCategory.Pantry[99]).toMatchObject({ id: 'Pantry_106', rowIndex: 106 });
+  expect(moved.purchases).toEqual([{ ...purchase, category: 'Pantry', rowIndex: 106 }]);
+  expect(moved.categories[1].totalItems).toBe(100);
+});
+
 test.each([
   [{ rowIndex: 8 }, 'This item has changed'],
   [{ destinationCategory: 'Flour' }, 'Choose a different inventory category'],
   [{ destinationCategory: 'Missing' }, 'Choose a different inventory category'],
   [{ destinationRowIndex: 9 }, 'The destination slot is unavailable'],
-  [{ destinationRowIndex: 19 }, 'The destination slot is unavailable'],
+  [{ destinationRowIndex: 107 }, 'The destination slot is unavailable'],
 ] as const)('refuses an unavailable source or destination when moving %o', (override, message) => {
   const base = { ...snapshot(), ...moveInventory };
   expect(() => applyStockOperations(base, [{ ...moveItem, ...override }])).toThrow(message);

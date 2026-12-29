@@ -30,7 +30,10 @@ const DEPLOYMENT_URL_PATTERN = /^https:\/\/script\.google\.com\/(?:a\/macros\/[A
 const FIRST_CATEGORY_ROW = 10;
 const CATEGORY_COUNT = 10;
 const FIRST_ITEM_ROW = 7;
-const ITEM_COUNT = 12;
+const TEMPLATE_ITEM_COUNT = 12;
+const ITEM_COUNT = 100;
+const ITEM_COUNT_METADATA_KEY = 'stockListItemCount';
+const MAX_BATCH_OPERATIONS = 120;
 const GRID_FIELDS = 'sheets(properties(sheetId),data(rowData(values(userEnteredValue,effectiveValue))))';
 
 function onOpen() {
@@ -206,6 +209,9 @@ function readStockLayout_(spreadsheetId) {
   });
   const entries = metadata.sheets || [];
   const sheets = new Map(entries.map(sheet => [sheet.properties.title, sheet.properties]));
+  const expandedSheetIds = new Set(entries.filter(sheet => (sheet.developerMetadata || []).some(entry =>
+    entry.metadataKey === ITEM_COUNT_METADATA_KEY && entry.metadataValue === String(ITEM_COUNT)))
+    .map(sheet => sheet.properties.sheetId));
   const purchaseSheets = entries.filter(sheet => (sheet.developerMetadata || []).some(entry =>
     entry.metadataKey === PURCHASE_METADATA_KEY && entry.metadataValue === PURCHASE_FORMAT));
   if (purchaseSheets.length > 1) {
@@ -223,6 +229,7 @@ function readStockLayout_(spreadsheetId) {
   return {
     title: metadata.properties?.title || 'Kitchen Inventory',
     sheets,
+    expandedSheetIds,
     dashboardId: dashboard.sheetId,
     purchaseSheet: purchaseSheets[0]?.properties,
     restockSheet: restockSheets[0]?.properties,
@@ -297,19 +304,21 @@ function readStockState_(connection) {
   for (const name of dashboardNames) {
     if (!name || name.toLowerCase().startsWith('total')) continue;
     const sheet = layout.sheets.get(name);
-    if (reservedStockCategory_(name) || categoryStates.has(name) || !stockGridFits_(sheet, 19, 9) ||
+    const itemCount = layout.expandedSheetIds.has(sheet?.sheetId) ? ITEM_COUNT : TEMPLATE_ITEM_COUNT;
+    if (reservedStockCategory_(name) || categoryStates.has(name) || !stockGridFits_(sheet, FIRST_ITEM_ROW + itemCount, 9) ||
         sheet.sheetId === layout.purchaseSheet?.sheetId || sheet.sheetId === layout.restockSheet?.sheetId) {
       stockFail_('unavailable', 'A Dashboard category is missing a matching inventory tab or has an invalid layout.');
     }
-    categoryStates.set(name, { sheetId: sheet.sheetId });
+    categoryStates.set(name, { sheetId: sheet.sheetId, itemCount });
   }
 
-  const ranges = Array.from(categoryStates.keys(), name => sheetRange_(name, 'A7:I18'));
+  const ranges = Array.from(categoryStates, ([name, category]) =>
+    sheetRange_(name, `A${FIRST_ITEM_ROW}:I${FIRST_ITEM_ROW + category.itemCount - 1}`));
   if (ranges.length) {
     const items = readStockGrids_(spreadsheetId, ranges);
     for (const category of categoryStates.values()) {
       const grid = items.get(category.sheetId);
-      category.rows = Array.from({ length: ITEM_COUNT }, (_, row) => effectiveStockRow_(grid, row, 9));
+      category.rows = Array.from({ length: category.itemCount }, (_, row) => effectiveStockRow_(grid, row, 9));
       category.editable = category.rows.map((_, row) =>
         Array.from({ length: 5 }, (_, column) => enteredStockCell_(grid, row, column)));
     }
@@ -403,6 +412,7 @@ function readStockResponse_(connection) {
     purchaseEditingSupported: true,
     purchaseUnitAndDeleteSupported: true,
     itemMoveSupported: true,
+    categoryItemLimit: ITEM_COUNT,
     substituteGroups: state.restockPlan.records.flatMap(record => record?.kind === 'Group'
       ? [{ id: record.id, name: record.name }] : []),
     restockPlanningSupported: true,
@@ -425,7 +435,7 @@ function commitStock_(connection, request) {
   const { requestId, revision, operations } = request;
   if (typeof requestId !== 'string' || !REQUEST_ID_PATTERN.test(requestId) ||
       typeof revision !== 'string' || !REVISION_PATTERN.test(revision) ||
-      !Array.isArray(operations) || !operations.length || operations.length > CATEGORY_COUNT * ITEM_COUNT) {
+      !Array.isArray(operations) || !operations.length || operations.length > MAX_BATCH_OPERATIONS) {
     stockFail_('invalid_request', 'The update must include a request ID, a revision, and stock operations.');
   }
 
@@ -484,10 +494,11 @@ function planStockOperation_(state, operation, requests) {
   const { type, category, rowIndex } = operation;
   const target = state.categoryStates.get(category);
   if (!target || !stockItemRow_(rowIndex)) {
-    stockFail_('invalid_request', 'The update must target an inventory category and a row from 7 to 18.');
+    stockFail_('invalid_request', `Choose an inventory category and a row from ${FIRST_ITEM_ROW} to ${FIRST_ITEM_ROW + ITEM_COUNT - 1}.`);
   }
   const row = rowIndex - FIRST_ITEM_ROW;
-  const itemName = stockLabel_(target.rows[row][0]);
+  if (type === 'item') ensureStockItemRow_(target, rowIndex, requests);
+  const itemName = stockLabel_(target.rows[row]?.[0]);
   if ((type === 'stock' || type === 'delete' || type === 'setRestockSettings') && !itemName) {
     stockFail_('invalid_request', 'The selected inventory row is empty.');
   }
@@ -538,7 +549,7 @@ function planStockCategory_(state, operation, requests) {
     stockFail_('invalid_request', 'Choose a valid category name that is not already used by a tab.');
   }
   const template = layout.sheets.get('Category Template') || layout.sheets.get('Template');
-  if (!stockGridFits_(template, 19, 9)) {
+  if (!stockGridFits_(template, FIRST_ITEM_ROW + TEMPLATE_ITEM_COUNT, 9)) {
     stockFail_('invalid_request', 'A Category Template tab with the required layout is needed to add a category.');
   }
 
@@ -548,20 +559,54 @@ function planStockCategory_(state, operation, requests) {
   dashboardEditable[row] = name;
   categoryStates.set(name, {
     sheetId,
-    rows: Array.from({ length: ITEM_COUNT }, () => Array(9).fill(null)),
-    editable: Array.from({ length: ITEM_COUNT }, () => Array(5).fill(null)),
+    rows: Array.from({ length: TEMPLATE_ITEM_COUNT }, () => Array(9).fill(null)),
+    editable: Array.from({ length: TEMPLATE_ITEM_COUNT }, () => Array(5).fill(null)),
   });
 
   requests.push(
     { duplicateSheet: { sourceSheetId: template.sheetId, newSheetId: sheetId, newSheetName: name } },
     { updateSheetProperties: { properties: { sheetId, hidden: false }, fields: 'hidden' } },
-    clearStockRows_(sheetId, FIRST_ITEM_ROW, ITEM_COUNT),
+    clearStockRows_(sheetId, FIRST_ITEM_ROW, TEMPLATE_ITEM_COUNT),
     writeStockRow_(layout.dashboardId, dashboardRow, 0, [name]),
   );
 }
 
 function stockItemRow_(rowIndex) {
   return Number.isInteger(rowIndex) && rowIndex >= FIRST_ITEM_ROW && rowIndex < FIRST_ITEM_ROW + ITEM_COUNT;
+}
+
+// Expand once, in the same atomic batch as the first write beyond the template.
+// Insert inside the item range so range formulas grow, then put the original
+// last row back at its old index to preserve purchase and restock links.
+function ensureStockItemRow_(category, rowIndex, requests) {
+  if (rowIndex < FIRST_ITEM_ROW + category.rows.length) return;
+  const { sheetId } = category;
+  const oldLast = FIRST_ITEM_ROW + category.rows.length - 1;
+  const newLast = FIRST_ITEM_ROW + ITEM_COUNT - 1;
+  const formulaColumns = { sheetId, startColumnIndex: 5, endColumnIndex: 9 };
+  requests.push(
+    { insertDimension: {
+      range: { sheetId, dimension: 'ROWS', startIndex: oldLast - 1, endIndex: newLast - 1 },
+      inheritFromBefore: true,
+    } },
+    { moveDimension: {
+      source: { sheetId, dimension: 'ROWS', startIndex: newLast - 1, endIndex: newLast },
+      destinationIndex: oldLast - 1,
+    } },
+    { copyPaste: {
+      source: { ...formulaColumns, startRowIndex: oldLast - 1, endRowIndex: oldLast },
+      destination: { ...formulaColumns, startRowIndex: oldLast, endRowIndex: newLast },
+      pasteType: 'PASTE_FORMULA',
+    } },
+    { createDeveloperMetadata: { developerMetadata: {
+      metadataKey: ITEM_COUNT_METADATA_KEY, metadataValue: String(ITEM_COUNT),
+      location: { sheetId }, visibility: 'DOCUMENT',
+    } } },
+  );
+  while (category.rows.length < ITEM_COUNT) {
+    category.rows.push(Array(9).fill(null));
+    category.editable.push(Array(5).fill(null));
+  }
 }
 
 function stockItemFields_(operation) {
@@ -598,10 +643,11 @@ function planStockItemMove_(state, operation, requests) {
       !stockItemRow_(rowIndex) || !stockItemRow_(destinationRowIndex)) {
     stockFail_('invalid_request', 'Choose two different inventory categories with valid item rows.');
   }
-  if (!stockLabel_(source.rows[rowIndex - FIRST_ITEM_ROW][0])) {
+  if (!stockLabel_(source.rows[rowIndex - FIRST_ITEM_ROW]?.[0])) {
     stockFail_('invalid_request', 'The source inventory row is empty.');
   }
   const row = destinationRowIndex - FIRST_ITEM_ROW;
+  ensureStockItemRow_(destination, destinationRowIndex, requests);
   const occupied = value => value !== null && value !== '';
   if (destination.editable[row].some(occupied) || destination.rows[row].slice(0, 5).some(occupied)) {
     stockFail_('invalid_request', 'The destination inventory row already contains data.');
@@ -804,7 +850,7 @@ function planStockPurchase_(state, purchase, requests) {
   const name = stockText_(purchase.name, 200, 'Item name');
   const unit = stockText_(purchase.unit, 200, 'Buying unit');
   const item = target.rows[rowIndex - FIRST_ITEM_ROW];
-  if (stockLabel_(item[0]) !== name) {
+  if (stockLabel_(item?.[0]) !== name) {
     stockFail_('invalid_request', 'The purchase item name no longer matches the selected inventory row.');
   }
 

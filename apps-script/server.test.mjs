@@ -95,6 +95,37 @@ function workbook() {
         const { range, properties } = request.updateDimensionProperties;
         assert.equal(range.dimension, 'COLUMNS');
         assert.equal(properties.hiddenByUser, true);
+      } else if (request.insertDimension) {
+        const { sheetId, dimension, startIndex, endIndex } = request.insertDimension.range;
+        assert.equal(dimension, 'ROWS');
+        const sheet = byId(sheetId);
+        sheet.gridProperties ||= { rowCount: 100, columnCount: 12 };
+        sheet.gridProperties.rowCount += endIndex - startIndex;
+        sheet.rows.length = Math.max(sheet.rows.length, startIndex);
+        sheet.rows.splice(startIndex, 0, ...Array(endIndex - startIndex));
+      } else if (request.moveDimension) {
+        const { source, destinationIndex } = request.moveDimension;
+        assert.equal(source.dimension, 'ROWS');
+        assert.ok(destinationIndex < source.startIndex);
+        const rows = byId(source.sheetId).rows;
+        rows.splice(destinationIndex, 0, ...rows.splice(source.startIndex, source.endIndex - source.startIndex));
+      } else if (request.copyPaste) {
+        const { source, destination, pasteType } = request.copyPaste;
+        assert.equal(pasteType, 'PASTE_FORMULA');
+        assert.equal(source.sheetId, destination.sheetId);
+        assert.equal(source.startColumnIndex, 5);
+        assert.equal(source.endColumnIndex, 9);
+        const rows = byId(source.sheetId).rows;
+        for (let r = destination.startRowIndex; r < destination.endRowIndex; r++) {
+          for (let c = destination.startColumnIndex; c < destination.endColumnIndex; c++) {
+            const formula = rows[source.startRowIndex]?.[c]?.userEnteredValue?.formulaValue;
+            if (formula) {
+              (rows[r] ||= [])[c] = { userEnteredValue: {
+                formulaValue: formula.replace(/([A-Z]+)(\d+)/g, (_, col, row) => col + (Number(row) + r - source.startRowIndex)),
+              } };
+            }
+          }
+        }
       } else if (request.appendDimension) {
         const { sheetId, dimension, length } = request.appendDimension;
         assert.equal(dimension, 'ROWS');
@@ -221,6 +252,65 @@ test('only the owner can configure the link and unauthenticated requests never r
   assert.equal(fixture.post({ action: 'read', token: replacementToken }).ok, true);
   fixture.context.revokeStockConnection();
   assert.equal(fixture.post({ action: 'read', token: replacementToken }).code, 'unauthorized');
+});
+
+test('expands only on demand, preserving the original last item, formulas, totals and purchase links', () => {
+  const fixture = workbook();
+  for (let row = 8; row <= 18; row++) fixture.edit('Spices', row, 0, 'Spice ' + row);
+  fixture.formula('Spices', 18, 5, '=IF(A18="","","OK")');
+  fixture.edit('Spices', 18, 9, 'Note for item 12');
+  fixture.edit('Spices', 19, 0, 'Total');
+  fixture.edit('Spices', 20, 0, 'Owner notes');
+  fixture.setup();
+  const read = () => fixture.post({ action: 'read' });
+  const before = read();
+  assert.equal(before.categoryItemLimit, 100);
+  assert.equal(before.itemsByCategory.Spices.length, 12);
+  const request = { action: 'commit', requestId: 'expand_category_01', revision: before.revision, operations: [
+    { type: 'purchase', purchase: { ...purchase, rowIndex: 18, name: 'Spice 18' } },
+    { ...item, rowIndex: 19, name: 'Cumin', restockPriority: 'emergency' },
+    { ...item, rowIndex: 106, name: 'Ginger' },
+  ] };
+  fixture.rejectWrite = true;
+  assert.equal(fixture.post(request).code, 'unavailable');
+  assert.equal(fixture.query('Spices', 19, 0).effectiveValue.stringValue, 'Total');
+  const saved = fixture.post(request);
+  assert.equal(saved.ok, true);
+  assert.deepEqual(fixture.post(request), saved);
+  const after = read();
+  assert.equal(after.revision, saved.revision);
+  assert.equal(after.itemsByCategory.Spices.length, 100);
+  assert.equal(after.itemsByCategory.Spices[11][0], 'Spice 18');
+  assert.equal(after.purchases[0].rowIndex, 18);
+  assert.equal(fixture.query('Spices', 18, 9).effectiveValue.stringValue, 'Note for item 12');
+  assert.equal(after.itemsByCategory.Spices[12][0], 'Cumin');
+  assert.equal(after.itemsByCategory.Spices[12][9], 'emergency');
+  assert.equal(after.itemsByCategory.Spices[99][0], 'Ginger');
+  assert.equal(fixture.query('Spices', 19, 5).userEnteredValue.formulaValue, '=IF(A19="","","OK")');
+  assert.equal(fixture.query('Spices', 106, 5).userEnteredValue.formulaValue, '=IF(A106="","","OK")');
+  const update = { action: 'commit', revision: after.revision, requestId: 'expand_category_02' };
+  assert.equal(fixture.post({ ...update, operations: [{ ...item, rowIndex: 107 }] }).code, 'invalid_request');
+  assert.equal(fixture.post({ ...update, operations: [{ ...item, rowIndex: 20 }] }).ok, true);
+  assert.equal(fixture.query('Spices', 107, 0).effectiveValue.stringValue, 'Total');
+  assert.equal(fixture.query('Spices', 108, 0).effectiveValue.stringValue, 'Owner notes');
+});
+
+test('moves into a new category beyond the template without altering the template', () => {
+  const fixture = workbook();
+  fixture.edit('Category Template', 19, 0, 'Total');
+  fixture.setup();
+  const { revision } = fixture.post({ action: 'read' });
+  const saved = fixture.post({ action: 'commit', revision, requestId: 'expand_category_move', operations: [
+    { type: 'category', categoryName: 'Pantry', dashboardRow: 11 },
+    { ...item, type: 'moveItem', destinationCategory: 'Pantry', destinationRowIndex: 19 },
+  ] });
+  assert.equal(saved.ok, true);
+  const after = fixture.post({ action: 'read' });
+  assert.equal(after.revision, saved.revision);
+  assert.equal(after.itemsByCategory.Pantry[12][0], 'Salt');
+  assert.equal(after.itemsByCategory.Spices.length, 12);
+  assert.equal(fixture.query('Category Template', 19, 0).effectiveValue.stringValue, 'Total');
+  assert.equal(fixture.query('Pantry', 107, 0).effectiveValue.stringValue, 'Total');
 });
 
 test('detects manual edits and rejects batches with invalid targets without writing', () => {

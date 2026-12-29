@@ -5,7 +5,7 @@ Keep track of what’s in your kitchen, what’s running low, and how much to bu
 ## Features
 
 - **Dashboard** shows total stock items and counts for items within range, below minimum, and above maximum.
-- **Inventory** groups items by category and lets you set stock limits, adjust quantities, and move items between categories with their purchase history.
+- **Inventory** supports up to 100 items per category. Set stock limits, adjust quantities, and move items between categories with their purchase history. For an existing workbook, [update the sync script](SETUP.md#update-an-existing-connection) to enable larger categories.
 - **Restock** shows Emergency items first, skips items marked Not Required, and counts each **Buy Any One** substitute group once. It shows how much to buy for each alternative and records what you actually bought.
 - **Price history** records the date, quantity, buying unit, total price, and store for each purchase. See the latest price and quantity-weighted averages per buying unit.
 - **Shared stock** syncs to a Google Sheet through a private connection link. Offline edits are saved on the device and queued for sync.

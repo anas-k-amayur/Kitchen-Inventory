@@ -28,13 +28,20 @@ describe('GoogleSheetsService and Sync', () => {
   it('rejects invalid row indexes for deleteItem', async () => {
     const service = new GoogleSheetsService();
     await expect(service.deleteItem('sheet-id', 'Spices', 6)).rejects.toThrow(/Invalid row index/);
-    await expect(service.deleteItem('sheet-id', 'Spices', 19)).rejects.toThrow(/Invalid row index/);
+    await expect(service.deleteItem('sheet-id', 'Spices', 107)).rejects.toThrow(/Invalid row index/);
+  });
+
+  it('protects the totals row in older workbooks without automatic expansion', async () => {
+    const service = new GoogleSheetsService('legacy-token');
+    await expect(service.deleteItem('sheet-id', 'Spices', 19)).rejects.toThrow(/updated private connection/);
+    await expect(service.updateCurrentStock('sheet-id', 'Spices', 19, 10)).rejects.toThrow(/updated private connection/);
   });
 
   it('deletes item in mock mode safely', async () => {
     const service = new GoogleSheetsService(null);
     const success = await service.deleteItem('sheet-id', 'Spices', 7);
     expect(success).toBe(true);
+    await expect(service.deleteItem('sheet-id', 'Spices', 106)).resolves.toBe(true);
   });
 
   it('downloads full sheet data via Apps Script getAllData with cache-busting', async () => {

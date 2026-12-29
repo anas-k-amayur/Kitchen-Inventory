@@ -47,7 +47,7 @@ import {
   INITIAL_MOCK_LOW_STOCK,
 } from './constants/mockData';
 import { StockOperation, StockSync, StockSyncState } from './services/stockSync';
-import { findNextCategoryRow, getCategoryCapacity } from './utils/rowMapper';
+import { findNextCategoryRow, getCategoryCapacity, SHEET_CONSTANTS } from './utils/rowMapper';
 import { applyStockOperations } from './utils/stockMutations';
 import { SheetSnapshotData } from './utils/syncConflict';
 import { calculateRestockEntries } from './utils/restock';
@@ -60,6 +60,19 @@ type ItemRestockSettings = Pick<InventoryItem, 'restockPriority' | 'substituteGr
 const MAX_STOCK_VALUE = 999999999999999;
 const NO_PURCHASES: readonly StockPurchase[] = [];
 const RESTOCK_UPGRADE = 'Update the Google Sheets connection script and refresh to use restock priorities and substitute groups.';
+
+function nextItemRow(base: SheetSnapshotData, category: string): number {
+  const { nextRowIndex } = getCategoryCapacity(category, base.itemsByCategory[category]);
+  if (nextRowIndex === undefined) throw new Error(`"${category}" is full. Choose another category.`);
+  // Cached snapshots from older deployments have no advertised limit.
+  const lastRow = base.categoryItemLimit === undefined
+    ? SHEET_CONSTANTS.LEGACY_ITEM_END_ROW
+    : SHEET_CONSTANTS.ITEM_START_ROW + base.categoryItemLimit - 1;
+  if (nextRowIndex > lastRow) {
+    throw new Error('Update the Google Sheets connection script and refresh the inventory to add more items to this category.');
+  }
+  return nextRowIndex;
+}
 
 function normalizeStockValue(value: number): number {
   if (!Number.isFinite(value) || value < 0 || value > MAX_STOCK_VALUE) {
@@ -304,6 +317,7 @@ export default function App() {
       kpis: INITIAL_MOCK_KPIS,
       categories: INITIAL_MOCK_CATEGORIES,
       itemsByCategory: INITIAL_MOCK_ITEMS,
+      categoryItemLimit: SHEET_CONSTANTS.ITEM_MAX_COUNT,
       lowStock: INITIAL_MOCK_LOW_STOCK,
       restockPlanningSupported: true,
       downloadedAt: Date.now(),
@@ -502,8 +516,7 @@ export default function App() {
     await commitLocalEdits(base => {
       const items = base.itemsByCategory[category];
       if (!items) throw new Error('Choose a category before adding an item.');
-      const rowIndex = editingItem?.rowIndex ?? getCategoryCapacity(category, items).nextRowIndex;
-      if (rowIndex === undefined) throw new Error('This category already has 12 items.');
+      const rowIndex = editingItem?.rowIndex ?? nextItemRow(base, category);
       const current = items.find(item => item.rowIndex === rowIndex);
       if (editingItem && (!current || !sameItemDetails(current, editingItem) ||
           !sameRestockSettings(current, editingItem))) {
@@ -527,10 +540,7 @@ export default function App() {
         if (!destinationItems || !base.categories.some(entry => entry.category === destinationCategory)) {
           throw new Error('Choose a category that is still available.');
         }
-        const destinationRowIndex = getCategoryCapacity(destinationCategory, destinationItems).nextRowIndex;
-        if (destinationRowIndex === undefined) {
-          throw new Error(`"${destinationCategory}" is full. Choose another category.`);
-        }
+        const destinationRowIndex = nextItemRow(base, destinationCategory);
         return [{ type: 'moveItem', category, rowIndex, destinationCategory, destinationRowIndex, ...itemValues }];
       }
       return [{ type: 'item', category, rowIndex, ...itemValues }];

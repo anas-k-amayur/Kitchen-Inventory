@@ -2,11 +2,15 @@ import { CategoryCapacity, InventoryItem, CategorySummary, DashboardKPIs, LowSto
 import { isRestockPriority, isSubstituteGroupId } from './restockMetadata';
 import { calculateCategoryHealth, calculatePercentOfMax, calculateRestockQty, calculateStockStatus } from './statusCalculator';
 
+const ITEM_START_ROW = 7;
+const ITEM_MAX_COUNT = 100;
+
 export const SHEET_CONSTANTS = {
-  ITEM_START_ROW: 7,
-  ITEM_END_ROW: 18,
-  ITEM_MAX_COUNT: 12,
-  SUMMARY_ROW: 19,
+  ITEM_START_ROW,
+  ITEM_END_ROW: ITEM_START_ROW + ITEM_MAX_COUNT - 1,
+  ITEM_MAX_COUNT,
+  SUMMARY_ROW: ITEM_START_ROW + ITEM_MAX_COUNT,
+  LEGACY_ITEM_END_ROW: 18,
   CATEGORY_START_ROW: 10,
   CATEGORY_END_ROW: 19,
   KPI_ROW: 20,
@@ -24,7 +28,7 @@ export function parseCategoryRows(
 ): InventoryItem[] {
   const items: InventoryItem[] = [];
 
-  for (let i = 0; i < SHEET_CONSTANTS.ITEM_MAX_COUNT; i++) {
+  for (let i = 0; i < Math.min(rawRows.length, ITEM_MAX_COUNT); i++) {
     const rowNumber = SHEET_CONSTANTS.ITEM_START_ROW + i;
     const row = rawRows[i] || [];
 
@@ -45,17 +49,17 @@ export function parseCategoryRows(
       : calculateStockStatus(currentStock, minLimit, maxLimit, name);
 
     // Col G: Restock (+) / Excess (-)
-    const restockQty = row[6] !== undefined && row[6] !== ''
+    const restockQty = row[6] != null && row[6] !== ''
       ? Number(row[6])
       : calculateRestockQty(currentStock, minLimit, maxLimit);
 
     // Col H: % of Max Stock
-    const percentOfMax = row[7] !== undefined && row[7] !== ''
+    const percentOfMax = row[7] != null && row[7] !== ''
       ? Number(row[7])
       : calculatePercentOfMax(currentStock, maxLimit);
 
     // Col I: LowIdx helper
-    const lowIdx = row[8] !== undefined && row[8] !== '' ? Number(row[8]) : null;
+    const lowIdx = row[8] != null && row[8] !== '' ? Number(row[8]) : null;
     const restockPriority = row[9];
     const substituteGroupId = row[10];
 
@@ -81,7 +85,7 @@ export function parseCategoryRows(
 }
 
 /**
- * Calculates category capacity and finds the next empty row (7..18)
+ * Calculates category capacity and finds the first empty item row.
  */
 export function getCategoryCapacity(
   categoryName: string,
@@ -91,7 +95,6 @@ export function getCategoryCapacity(
   const availableRows = SHEET_CONSTANTS.ITEM_MAX_COUNT - occupiedRows;
   const isFull = occupiedRows >= SHEET_CONSTANTS.ITEM_MAX_COUNT;
 
-  // Find lowest unoccupied row index between 7 and 18
   const usedRowIndices = new Set(items.map(it => it.rowIndex));
   let nextRowIndex: number | undefined;
 

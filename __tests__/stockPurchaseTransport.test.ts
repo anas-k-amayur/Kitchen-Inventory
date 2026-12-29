@@ -42,6 +42,7 @@ test('parses detached purchase history and reports the bridge capabilities', asy
   const service = new GoogleSheetsService();
 
   const legacy = await service.readStockSnapshot(sheet);
+  expect(legacy.categoryItemLimit).toBeUndefined();
   expect(legacy.purchaseHistorySupported).toBe(false);
   expect(legacy.purchaseEditingSupported).toBe(false);
   expect(legacy.purchaseUnitAndDeleteSupported).toBe(false);
@@ -58,6 +59,22 @@ test('parses detached purchase history and reports the bridge capabilities', asy
     purchaseHistorySupported: true, purchaseEditingSupported: true, purchaseUnitAndDeleteSupported: true,
     itemMoveSupported: true, purchases: [],
   });
+});
+
+test('counts every item in expanded sheets even when the Dashboard still shows 12', async () => {
+  const rows = Array.from({ length: 100 }, (_, i) => [`Spice ${i + 1}`, 'g', 100, 20, 5, null, null, null, null]);
+  global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({
+    ...inventory, categoryItemLimit: 100, kpis: [12, 0, 12, 0], categories: [['Spices', 12]],
+    itemsByCategory: { Spices: rows }, purchases: [{ ...purchase, rowIndex: 106, name: 'Spice 100' }],
+  }) });
+  const snapshot = await new GoogleSheetsService().readStockSnapshot(sheet);
+  expect(snapshot.categoryItemLimit).toBe(100);
+  expect(snapshot.categories[0].totalItems).toBe(100);
+  expect(snapshot.kpis).toMatchObject({ totalItems: 100, belowMin: 100 });
+  expect(snapshot.itemsByCategory.Spices[99]).toMatchObject({ rowIndex: 106, restockQty: 95, percentOfMax: 0.05 });
+  expect(snapshot.lowStock).toHaveLength(100);
+  expect(snapshot.lowStock[99].sheetRowIndex).toBe(106);
+  expect(snapshot.purchases?.[0].rowIndex).toBe(106);
 });
 
 test('reports an upgrade for older move endpoints and preserves newer validation errors', async () => {

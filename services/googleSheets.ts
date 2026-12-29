@@ -19,6 +19,7 @@ import {
   SHEET_CONSTANTS,
 } from '../utils/rowMapper';
 import { buildSheetWebUrl, extractSpreadsheetId } from '../utils/sheetUrlParser';
+import { recomputeDerivedSummaries } from '../utils/syncConflict';
 import {
   isStockEndpoint,
   isStockSpreadsheetId,
@@ -52,6 +53,7 @@ export interface FullSheetDownloadResult {
   purchaseEditingSupported?: boolean;
   purchaseUnitAndDeleteSupported?: boolean;
   itemMoveSupported?: boolean;
+  categoryItemLimit?: number;
   substituteGroups?: SubstituteGroup[];
   restockPlanningSupported?: boolean;
 }
@@ -84,6 +86,7 @@ interface StockResponse {
   purchaseEditingSupported?: unknown;
   purchaseUnitAndDeleteSupported?: unknown;
   itemMoveSupported?: unknown;
+  categoryItemLimit?: unknown;
   substituteGroups?: unknown;
   restockPlanningSupported?: unknown;
 }
@@ -94,6 +97,18 @@ const MOVE_UPGRADE_REQUIRED = 'Ask the spreadsheet owner to update the kitchen A
 const RESTOCK_UPGRADE_REQUIRED = 'Ask the spreadsheet owner to update the kitchen Apps Script deployment, then refresh to use restock priorities and substitute groups.';
 const LEGACY_STOCK_TARGET_ERROR = 'The update must target an inventory category and a row from 7 to 18.';
 const LEGACY_PURCHASE_UNIT_ERROR = 'The purchase item name or unit no longer matches the selected inventory row.';
+
+// Only the private sync endpoint can expand a category. Direct writes on
+// legacy workbooks must stop before the original totals row.
+function assertItemRow(rowIndex: number, legacyConnection: boolean) {
+  const { ITEM_START_ROW, ITEM_END_ROW, LEGACY_ITEM_END_ROW } = SHEET_CONSTANTS;
+  if (!Number.isInteger(rowIndex) || rowIndex < ITEM_START_ROW || rowIndex > ITEM_END_ROW) {
+    throw new Error(`Invalid row index ${rowIndex}. Editable rows are ${ITEM_START_ROW} to ${ITEM_END_ROW}.`);
+  }
+  if (legacyConnection && rowIndex > LEGACY_ITEM_END_ROW) {
+    throw new Error(`Invalid row index ${rowIndex}. Use the updated private connection for larger categories.`);
+  }
+}
 
 function parseStockPurchases(value: unknown): StockPurchase[] | undefined {
   if (value === undefined) return undefined;
@@ -279,14 +294,19 @@ export class GoogleSheetsService {
       return [category, parseCategoryRows(category, rows, restockPlanningSupported)] as const;
     });
     const purchases = parseStockPurchases(response.purchases);
+    const inventory = Object.fromEntries(itemEntries);
+    const categoryItemLimit = typeof response.categoryItemLimit === 'number' ? response.categoryItemLimit : undefined;
+    // Dashboard formulas may still use fixed ranges and a 12-row low stock preview.
+    const summaries = categoryItemLimit !== undefined
+      ? recomputeDerivedSummaries(parsedCategories, inventory)
+      : { kpis: parseDashboardKPIs(kpis), categories: parsedCategories, lowStock: parseLowStockList(lowStock) };
     return {
       spreadsheetId,
       title,
       revision: this.stockRevision(response),
-      kpis: parseDashboardKPIs(kpis),
-      categories: parsedCategories,
-      lowStock: parseLowStockList(lowStock),
-      itemsByCategory: Object.fromEntries(itemEntries),
+      ...summaries,
+      categoryItemLimit,
+      itemsByCategory: inventory,
       purchaseHistorySupported: purchases !== undefined,
       purchaseEditingSupported: response.purchaseEditingSupported === true,
       purchaseUnitAndDeleteSupported: response.purchaseUnitAndDeleteSupported === true,
@@ -776,9 +796,7 @@ export class GoogleSheetsService {
     newStock: number,
     scriptUrl?: string
   ): Promise<boolean> {
-    if (rowIndex < SHEET_CONSTANTS.ITEM_START_ROW || rowIndex > SHEET_CONSTANTS.ITEM_END_ROW) {
-      throw new Error(`Invalid row index ${rowIndex}. Editable rows are 7 to 18.`);
-    }
+    assertItemRow(rowIndex, Boolean(this.accessToken || scriptUrl));
 
     if (scriptUrl) {
       await this.postToAppsScript(scriptUrl, {
@@ -834,7 +852,7 @@ export class GoogleSheetsService {
 
   /**
    * Adds a new item to the category tab.
-   * Finds the first empty row between 7 and 18, and writes ONLY to Columns A:E.
+   * Finds the first empty item row and writes ONLY to Columns A:E.
    * NEVER overwrites formula columns F:I!
    */
   async addItem(
@@ -863,11 +881,12 @@ export class GoogleSheetsService {
 
     if (capacity.isFull || !capacity.nextRowIndex) {
       throw new Error(
-        `Category "${categoryName}" has reached the maximum capacity of 12 items (Rows 7 to 18). Please remove an existing item or create a new category.`
+        `Category "${categoryName}" is full. Choose another category.`
       );
     }
 
     const targetRow = capacity.nextRowIndex;
+    assertItemRow(targetRow, Boolean(this.accessToken));
 
     if (!this.accessToken) {
       const newItem: InventoryItem = {
@@ -931,8 +950,8 @@ export class GoogleSheetsService {
     }
 
     const warning =
-      capacity.availableRows - 1 === 0
-        ? `Category "${categoryName}" is now at full capacity (12/12 items).`
+      targetRow === SHEET_CONSTANTS.LEGACY_ITEM_END_ROW
+        ? `Use the updated private connection to add more items to "${categoryName}".`
         : undefined;
 
     return {
@@ -959,9 +978,7 @@ export class GoogleSheetsService {
     },
     scriptUrl?: string
   ): Promise<boolean> {
-    if (rowIndex < SHEET_CONSTANTS.ITEM_START_ROW || rowIndex > SHEET_CONSTANTS.ITEM_END_ROW) {
-      throw new Error(`Invalid row index ${rowIndex}. Editable rows are 7 to 18.`);
-    }
+    assertItemRow(rowIndex, Boolean(this.accessToken || scriptUrl));
 
     if (scriptUrl) {
       await this.postToAppsScript(scriptUrl, {
@@ -1026,7 +1043,7 @@ export class GoogleSheetsService {
   /**
    * Deletes an item from the category tab.
    * Clears strictly Columns A:E for that row.
-   * PRESERVES all formula columns F:I and summary row 19!
+   * Preserves formula columns F:I and the category totals.
    */
   async deleteItem(
     spreadsheetId: string,
@@ -1034,9 +1051,7 @@ export class GoogleSheetsService {
     rowIndex: number,
     scriptUrl?: string
   ): Promise<boolean> {
-    if (rowIndex < SHEET_CONSTANTS.ITEM_START_ROW || rowIndex > SHEET_CONSTANTS.ITEM_END_ROW) {
-      throw new Error(`Invalid row index ${rowIndex}. Editable rows are 7 to 18.`);
-    }
+    assertItemRow(rowIndex, Boolean(this.accessToken || scriptUrl));
 
     if (scriptUrl) {
       await this.postToAppsScript(scriptUrl, {

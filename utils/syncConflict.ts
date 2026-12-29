@@ -25,6 +25,7 @@ export interface SheetSnapshotData {
   purchaseEditingSupported?: boolean;
   purchaseUnitAndDeleteSupported?: boolean;
   itemMoveSupported?: boolean;
+  categoryItemLimit?: number;
   substituteGroups?: SubstituteGroup[];
   restockPlanningSupported?: boolean;
 }

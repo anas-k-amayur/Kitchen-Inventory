@@ -19,7 +19,7 @@ describe('Row Mapper and Spreadsheet Schema Integration', () => {
     ['', '', '', '', '', '', '', '', ''],
   ];
 
-  test('parses category items from raw rows 7 to 18 correctly', () => {
+  test('parses category items starting at row 7 and skips blank rows', () => {
     const items = parseCategoryRows('Spices', sampleSpicesRawRows);
     expect(items.length).toBe(5);
 
@@ -49,33 +49,46 @@ describe('Row Mapper and Spreadsheet Schema Integration', () => {
     const items = parseCategoryRows('Spices', sampleSpicesRawRows);
     const capacity = getCategoryCapacity('Spices', items);
 
-    expect(capacity.totalRows).toBe(SHEET_CONSTANTS.ITEM_MAX_COUNT); // 12
+    expect(capacity.totalRows).toBe(100);
     expect(capacity.occupiedRows).toBe(5);
-    expect(capacity.availableRows).toBe(7);
+    expect(capacity.availableRows).toBe(95);
     expect(capacity.isFull).toBe(false);
     expect(capacity.nextRowIndex).toBe(12); // Rows 7, 8, 9, 10, 11 occupied -> row 12 is next
   });
 
-  test('identifies when category reaches 12 items full capacity', () => {
-    const fullItems = Array.from({ length: 12 }, (_, i) => ({
-      id: `Spices_${7 + i}`,
-      category: 'Spices',
-      rowIndex: 7 + i,
-      name: `Spice ${i + 1}`,
-      unit: 'g',
-      maxLimit: 100,
-      minLimit: 20,
-      currentStock: 50,
-      stockStatus: 'OK' as const,
-      restockQty: 0,
-      percentOfMax: 0.5,
-    }));
+  const spiceRows = Array.from({ length: 100 }, (_, i) => [`Spice ${i + 1}`, 'g', 100, 20, 50]);
 
-    const capacity = getCategoryCapacity('Spices', fullItems);
-    expect(capacity.occupiedRows).toBe(12);
-    expect(capacity.availableRows).toBe(0);
-    expect(capacity.isFull).toBe(true);
-    expect(capacity.nextRowIndex).toBeUndefined();
+  test('offers row 19 after the first 12 items and reads the 13th item', () => {
+    const items = parseCategoryRows('Spices', spiceRows.slice(0, 12));
+    expect(getCategoryCapacity('Spices', items)).toMatchObject({
+      occupiedRows: 12, availableRows: 88, isFull: false, nextRowIndex: 19,
+    });
+    expect(parseCategoryRows('Spices', spiceRows.slice(0, 13))[12]).toMatchObject({
+      id: 'Spices_19', name: 'Spice 13', rowIndex: 19,
+    });
+  });
+
+  test('fills the 100th slot at row 106 and ignores the summary at row 107', () => {
+    expect(SHEET_CONSTANTS.SUMMARY_ROW).toBe(107);
+    const items = parseCategoryRows('Spices', [...spiceRows, ['Total']]);
+    expect(items).toHaveLength(100);
+    expect(items[99]).toMatchObject({ name: 'Spice 100', rowIndex: 106 });
+    expect(getCategoryCapacity('Spices', items.slice(0, 99))).toMatchObject({
+      availableRows: 1, isFull: false, nextRowIndex: 106,
+    });
+    expect(getCategoryCapacity('Spices', items)).toMatchObject({
+      occupiedRows: 100, availableRows: 0, isFull: true, nextRowIndex: undefined,
+    });
+  });
+
+  test('reuses a blank slot without renumbering later items', () => {
+    const rows = [...spiceRows];
+    rows[12] = [];
+    const items = parseCategoryRows('Spices', rows);
+    expect(items[12]).toMatchObject({ id: 'Spices_20', name: 'Spice 14', rowIndex: 20 });
+    expect(getCategoryCapacity('Spices', items)).toMatchObject({
+      availableRows: 1, isFull: false, nextRowIndex: 19,
+    });
   });
 
   test('parses Dashboard KPIs from Row 20 (Dashboard!B20:E20)', () => {

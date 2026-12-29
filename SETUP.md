@@ -13,8 +13,10 @@ The app expects a workbook with a `Dashboard` tab, category tabs, and a `Categor
 | `Dashboard!A10:H19` | Category names and summary cells, with up to 10 categories |
 | `Dashboard!B20:E20` | Total tracked, optimal, below minimum, and above maximum |
 | `Dashboard!A45:H56` | Workbook restock formulas |
-| Category `A7:E18` | Name, unit, maximum, minimum, and available stock, with 12 item rows per category |
-| Category `F7:I18` and row 19 | Existing formulas and category totals |
+| Category template `A7:E18` | Name, unit, maximum, minimum, and available stock |
+| Category template `F7:I18` and row 19 | Existing formulas and category totals |
+
+Each category supports **100 items**. Keep the original 12-row template. The first time you sync an item beyond row 18, the script expands that category to rows 7–106, fills down the formulas in F:I and moves the totals to row 107. It leaves the template and other categories unchanged. The app calculates its counts and restock list from all items. If you use custom Dashboard formulas with fixed ranges in text (such as `INDIRECT`), check those ranges after expansion.
 
 ### Set up the connection as the spreadsheet owner
 
@@ -29,7 +31,7 @@ If you used the previous webhook or Google sign-in setup, connect again with a p
 
 ### Update an existing connection
 
-Replace the existing script's `Code.gs` with the [updated Code.gs](apps-script/Code.gs). In **Deploy**, select **Manage deployments**, edit the current web app deployment, select **New version**, and deploy. This keeps your private connection link valid. Then reopen Kitchen Inventory or pull to refresh.
+Replace the existing script's `Code.gs` with the [updated Code.gs](apps-script/Code.gs). In **Deploy**, select **Manage deployments**, edit the current web app deployment, select **New version**, and deploy. This keeps your private connection link valid. Update the app on each device and pull to refresh before adding a 13th item. Older app versions only display the first 12 items per category.
 
 ### Purchase history and category moves
 
